@@ -920,6 +920,7 @@ func handleTencentSettingsGet(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"supplier1_configured": supplierWeb.configured(),
 		"supplier2_configured": supplier2Web.configured(),
+		"supplier2_label":      cmp.Or(strings.TrimSpace(supplierConfigGet(cfgSupplier2Label)), supplier2DefaultLabel),
 		"system_fx_rate":       supplierFxRate(),
 		"upload_discount_pct":  upload,
 	})

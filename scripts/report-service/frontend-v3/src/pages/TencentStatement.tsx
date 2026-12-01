@@ -6,11 +6,11 @@ import { Badge, Button, Card, Input, Select } from '../components/ui'
 import { confirmDialog, toast } from '../components/feedback'
 import {
   api,
-  type RemoteProfile,
   type TencentConfigResponse,
   type TencentLine,
   type TencentMonthConfig,
   type TencentPricing,
+  type TencentSettings,
   type TencentSnapshot,
   type TencentStatementPreview,
   type TencentSummaryRow,
@@ -249,7 +249,7 @@ export default function TencentStatement() {
       </Card>
 
       <MonthConfigCard month={month} locked={status === 'confirmed'} onSaved={() => void load()} />
-      <ProxyUpstreamCard onSaved={() => void load()} />
+      <SourcesCard />
     </Layout>
   )
 }
@@ -582,58 +582,33 @@ function MonthConfigCard(props: { month: string; locked: boolean; onSaved: () =>
   )
 }
 
-// ProxyUpstreamCard picks the remote New API profile that newapi-proxy
-// forwards to; proxy rows query its consume logs with that profile's token.
-function ProxyUpstreamCard(props: { onSaved: () => void }) {
-  const [profiles, setProfiles] = useState<RemoteProfile[]>([])
-  const [selected, setSelected] = useState('0')
-  const [saving, setSaving] = useState(false)
-
+// SourcesCard lists the statement's sources and whether each portal login
+// is set up; an unset one is not billed (the preview warns too). The logins
+// are configured on the 账号上号 pages.
+function SourcesCard() {
+  const [settings, setSettings] = useState<TencentSettings | null>(null)
   useEffect(() => {
-    Promise.all([api.tencentSettings(), api.remoteProfiles()]).then(
-      ([settings, res]) => {
-        setProfiles(res.profiles)
-        setSelected(String(settings.proxy_profile_id))
-      },
-      (e) => toast.error(e),
-    )
+    api.tencentSettings().then(setSettings, (e) => toast.error(e))
   }, [])
-
-  async function save() {
-    setSaving(true)
-    try {
-      const res = await api.setTencentSettings(Number(selected))
-      setSelected(String(res.proxy_profile_id))
-      toast.success('已保存')
-      props.onSaved()
-    } catch (e) {
-      toast.error(e)
-    } finally {
-      setSaving(false)
-    }
-  }
-
+  if (!settings) return null
+  const sources: { name: string; detail: string; configured: boolean }[] = [
+    { name: 'CCMax', detail: '全部 CC Max 账号的日账单，一行 ConfluxCC', configured: true },
+    { name: '账号 1', detail: '账号上号门户账单，账号 × 模型', configured: settings.supplier1_configured },
+    { name: settings.supplier2_label, detail: '第二个门户登录的账单，账号 × 模型', configured: settings.supplier2_configured },
+  ]
   return (
-    <Card className="mt-4 space-y-3 p-4">
-      <div className="text-sm font-semibold">New API proxy 上游</div>
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="space-y-1.5">
-          <span className="block text-xs font-medium text-muted-foreground">上游实例（远端 NewAPI 配置）</span>
-          <Select aria-label="上游实例" className="block" value={selected} onChange={(e) => setSelected(e.target.value)}>
-            <option value="0">未选择</option>
-            {profiles.map((p) => (
-              <option key={p.id} value={String(p.id)}>
-                {p.name}
-                {p.host ? `（${p.host}）` : ''}
-              </option>
-            ))}
-          </Select>
-        </label>
-        <Button disabled={saving} onClick={() => void save()}>
-          保存上游
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">按 proxy 渠道归属查该实例当月消费日志出账，地址、令牌、代理沿用该实例的配置。</p>
-    </Card>
+    <section className="card mt-4 space-y-3 p-4" aria-label="数据源">
+      <div className="text-sm font-semibold">数据源</div>
+      <ul className="space-y-1.5 text-xs">
+        {sources.map((src) => (
+          <li key={src.name} className="flex flex-wrap items-center gap-2">
+            <b>{src.name}</b>
+            <span className="text-muted-foreground">{src.detail}</span>
+            <Badge tone={src.configured ? 'success' : 'warning'}>{src.configured ? '已配置' : '未配置，不出账'}</Badge>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted-foreground">门户登录在「账号上号」及其账号 2 设置里配置。</p>
+    </section>
   )
 }
