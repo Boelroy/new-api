@@ -195,11 +195,9 @@ function ExistingPushCard(props: { settings: TencentPushSettings; onSave: (u: Te
   const s = props.settings
   const [quotaWebhook, setQuotaWebhook] = useState('')
   const [ccmax, setCCMax] = useState(s.ccmax_report)
-  const [proxy, setProxy] = useState(s.proxy_report)
   const [ops, setOps] = useState(s.ops_daily_spend)
   useEffect(() => {
     setCCMax(s.ccmax_report)
-    setProxy(s.proxy_report)
     setOps(s.ops_daily_spend)
   }, [s])
 
@@ -207,7 +205,6 @@ function ExistingPushCard(props: { settings: TencentPushSettings; onSave: (u: Te
     await props.onSave({
       ...(quotaWebhook.trim() ? { supplier_quota_webhook: quotaWebhook.trim() } : {}),
       ccmax_report: ccmax,
-      proxy_report: proxy,
       ops_daily_spend: ops,
     })
     setQuotaWebhook('')
@@ -237,15 +234,6 @@ function ExistingPushCard(props: { settings: TencentPushSettings; onSave: (u: Te
           </Field>
           <Field label="推送小时（UTC+8，逗号分隔）">
             <Input aria-label="CC Max 推送小时" value={ccmax.hours} onChange={(e) => setCCMax({ ...ccmax, hours: e.target.value })} />
-          </Field>
-        </div>
-        <div className="space-y-2">
-          <div className="text-xs font-semibold">New API Proxy 用量</div>
-          <Field label="Webhook">
-            <Input aria-label="Proxy Webhook" value={proxy.webhook} onChange={(e) => setProxy({ ...proxy, webhook: e.target.value })} />
-          </Field>
-          <Field label="推送小时（UTC+8，逗号分隔，空 = 仅手动）">
-            <Input aria-label="Proxy 推送小时" value={proxy.hours} onChange={(e) => setProxy({ ...proxy, hours: e.target.value })} />
           </Field>
         </div>
         <div className="space-y-2">

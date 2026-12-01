@@ -2557,15 +2557,8 @@ export const api = {
       body: JSON.stringify({ month, config }),
     }),
 
-  // Which remote profile is newapi-proxy's upstream New API (proxy rows).
+  // Whether the 账号 1 / 账号 2 portal logins are set up, and 账号 2's label.
   tencentSettings: () => request<TencentSettings>('/api/tencent/settings'),
-
-  setTencentSettings: (proxyProfileId: number) =>
-    request<TencentSettings>('/api/tencent/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ proxy_profile_id: proxyProfileId }),
-    }),
 
   // 404 when the month has no snapshot yet.
   tencentSnapshot: (month: string) => request<TencentSnapshot>(`/api/tencent/statements/${month}`),
@@ -2972,9 +2965,10 @@ export type CCMaxSettings = {
 
 // ---- 腾讯一站 ----
 
-// The roles 腾讯一站 creates: 老台子, CCMax 号商, CCMax Manager.
+// The roles 腾讯一站 creates: 账号 1, CCMax 号商, CCMax Manager.
 export type TencentUserRole = 'supplier_01' | 'supplier_ccmax' | 'ccmax_manager'
-export type TencentPlatform = 'third_party' | 'ccmax' | 'proxy'
+// third_party = 账号 1, supplier2 = 账号 2.
+export type TencentPlatform = 'third_party' | 'supplier2' | 'ccmax'
 
 export type TencentUser = {
   id: number
@@ -2987,7 +2981,8 @@ export type TencentUser = {
   created_at: number
   supplier_accounts: number
   ccmax_accounts: number
-  proxy_channels: number
+  // 账号 2 accounts assigned to the user (rs_supplier2_owner).
+  supplier2_accounts: number
   manager_id: number
   manager_username: string
   members: number
@@ -3036,7 +3031,8 @@ export type TencentConfigResponse = {
 // are G / J / L at full precision in the row's currency.
 export type TencentLine = {
   line_key: string
-  platform: TencentPlatform
+  // proxy only on months confirmed before New API Proxy was retired.
+  platform: TencentPlatform | 'proxy'
   pricing: TencentPricing
   supplier: string
   bill_month: number
@@ -3144,7 +3140,6 @@ export type TencentPushSettings = {
   statement_last_month: string
   supplier_quota: { webhook_set: boolean; webhook_last4: string }
   ccmax_report: { webhook: string; hours: string }
-  proxy_report: { webhook: string; hours: string }
   ops_daily_spend: { enabled: boolean; webhook: string; daily_spend: boolean; daily_spend_hour: number }
 }
 
@@ -3152,12 +3147,13 @@ export type TencentPushSettingsUpdate = {
   statement?: Partial<TencentStatementPushSettings>
   supplier_quota_webhook?: string
   ccmax_report?: { webhook?: string; hours?: string }
-  proxy_report?: { webhook?: string; hours?: string }
   ops_daily_spend?: { enabled?: boolean; webhook?: string; daily_spend?: boolean; daily_spend_hour?: number }
 }
 
 export type TencentSettings = {
-  proxy_profile_id: number
+  supplier1_configured: boolean
+  supplier2_configured: boolean
+  supplier2_label: string
   system_fx_rate: number
   upload_discount_pct: number
 }

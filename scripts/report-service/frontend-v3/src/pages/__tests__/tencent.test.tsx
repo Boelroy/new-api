@@ -45,47 +45,58 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const tencentSettings = { supplier1_configured: true, supplier2_configured: false, supplier2_label: '皮皮号池', system_fx_rate: 7.2, upload_discount_pct: 88 }
+
 function user(over: Partial<TencentUser>): TencentUser {
   return {
     id: 1, username: 'u', studio: 'S', role: 4, role_name: 'supplier_01', platforms: [], status: 1, created_at: 1,
-    supplier_accounts: 0, ccmax_accounts: 0, proxy_channels: 0, manager_id: 0, manager_username: '', members: 0,
+    supplier_accounts: 0, ccmax_accounts: 0, supplier2_accounts: 0, manager_id: 0, manager_username: '', members: 0,
     ...over,
   }
 }
 
 describe('腾讯一站 · 用户', () => {
-  it('lists only 老台子 and CCMax users with their tags and filters on those two', async () => {
+  it('lists 账号 1, 账号 2 and CCMax users and filters by platform, with 账号 2 named by its label', async () => {
     const user_ = userEvent.setup()
     mockApi({
+      'GET /api/tencent/settings': tencentSettings,
       'GET /api/tencent/users': {
         list: [
-          user({ id: 1, username: 'old1', role: 4, role_name: 'supplier_01', supplier_accounts: 3 }),
-          user({ id: 2, username: 'cc1', role: 8, role_name: 'supplier_ccmax', ccmax_accounts: 2, manager_username: 'mgr1' }),
-          user({ id: 3, username: 'mgr1', role: 9, role_name: 'ccmax_manager', members: 1 }),
-          user({ id: 4, username: 'proxy1', role: 1, role_name: 'proxy', proxy_channels: 5 }),
+          user({ id: 1, username: 'old1', role: 4, role_name: 'supplier_01', platforms: ['third_party', 'supplier2'], supplier_accounts: 3, supplier2_accounts: 2 }),
+          user({ id: 2, username: 'cc1', role: 8, role_name: 'supplier_ccmax', platforms: ['ccmax'], ccmax_accounts: 2, manager_username: 'mgr1' }),
+          user({ id: 3, username: 'mgr1', role: 9, role_name: 'ccmax_manager', platforms: ['ccmax'], members: 1 }),
+          user({ id: 4, username: 'own2', role: 1, role_name: '', platforms: ['supplier2'], supplier2_accounts: 1 }),
           user({ id: 5, username: 'khub1', role: 6, role_name: 'supplier_02' }),
+          user({ id: 6, username: 'plain1', role: 1, role_name: '' }),
         ],
       },
     })
     render(<TencentUsers />)
     await screen.findByText('old1')
-    expect(screen.queryByText('proxy1')).not.toBeInTheDocument()
     expect(screen.queryByText('khub1')).not.toBeInTheDocument()
-    const tag = (name: string) => within(screen.getByText(name, { selector: 'td.font-mono' }).closest('tr')!).getAllByText(/^(老台子|CCMax|CCMax Manager)$/)[0].textContent
-    expect(tag('old1')).toBe('老台子')
+    expect(screen.queryByText('plain1')).not.toBeInTheDocument()
+    const tag = (name: string) => within(screen.getByText(name, { selector: 'td.font-mono' }).closest('tr')!).getAllByText(/^(账号 1|皮皮号池|CCMax|CCMax Manager)$/)[0].textContent
+    expect(tag('old1')).toBe('账号 1')
     expect(tag('cc1')).toBe('CCMax')
     expect(tag('mgr1')).toBe('CCMax Manager')
+    await waitFor(() => expect(tag('own2')).toBe('皮皮号池'))
+    expect(screen.getByRole('columnheader', { name: '皮皮号池 账号' })).toBeInTheDocument()
 
     const filter = screen.getByLabelText('筛选')
-    expect(within(filter).getAllByRole('option').map((o) => o.textContent)).toEqual(['全部', '老台子', 'CCMax'])
-    await user_.selectOptions(filter, 'old')
+    expect(within(filter).getAllByRole('option').map((o) => o.textContent)).toEqual(['全部', '账号 1', '皮皮号池', 'CCMax'])
+    await user_.selectOptions(filter, 'third_party')
     expect(screen.getByText('old1')).toBeInTheDocument()
+    expect(screen.queryByText('cc1')).not.toBeInTheDocument()
+    await user_.selectOptions(filter, 'supplier2')
+    expect(screen.getByText('old1')).toBeInTheDocument()
+    expect(screen.getByText('own2')).toBeInTheDocument()
     expect(screen.queryByText('cc1')).not.toBeInTheDocument()
     await user_.selectOptions(filter, 'ccmax')
     expect(screen.queryByText('old1')).not.toBeInTheDocument()
     expect(screen.getByText('cc1')).toBeInTheDocument()
     expect(screen.getAllByText('mgr1').length).toBeGreaterThan(0)
     expect(document.body.textContent).not.toContain('经理')
+    expect(document.body.textContent).not.toMatch(/proxy/i)
   })
 
   it('creates only the three roles, validates the form and shows the generated password once', async () => {
@@ -105,7 +116,7 @@ describe('腾讯一站 · 用户', () => {
     render(<TencentUsers />)
     await screen.findByText('mgr1')
     expect(within(screen.getByLabelText('角色')).getAllByRole('option').map((o) => o.textContent)).toEqual([
-      '老台子',
+      '账号 1',
       'CCMax 号商',
       'CCMax Manager',
     ])
@@ -205,14 +216,8 @@ function statementRoutes(snap: unknown) {
       month: '2026-10', config: octoberConfig, from: 'month', inherited: '2026-10',
       default_rate_date: '2026-11-01', boc_rate_source_url: 'https://www.kylc.com/huilv/d-boc-usd.html',
     },
-    'GET /api/tencent/settings': { proxy_profile_id: 0, system_fx_rate: 7.2, upload_discount_pct: 88 },
+    'GET /api/tencent/settings': tencentSettings,
     'GET /api/tencent/source-cache/settings': { time: '04:00', last_day: '2026-11-23' },
-    'GET /api/remote-newapi/profiles': {
-      profiles: [
-        { id: 1, name: 'aaaasl', host: 'http://a:3000', default_models: '', default_group: '' },
-        { id: 6, name: 'ttttt', host: 'http://43.172.95.125:3000', default_models: '', default_group: '' },
-      ],
-    },
   }
 }
 
@@ -418,21 +423,18 @@ describe('腾讯一站 · 月对账', () => {
   })
 })
 
-describe('腾讯一站 · 月对账 · proxy 上游', () => {
-  it('picks the upstream among the remote profiles', async () => {
-    const user = userEvent.setup()
-    const calls = mockApi({
-      ...statementRoutes(404),
-      'PUT /api/tencent/settings': (body: any) => ({ proxy_profile_id: body.proxy_profile_id, system_fx_rate: 7.2, upload_discount_pct: 88 }),
-    })
+describe('腾讯一站 · 月对账 · 数据源', () => {
+  it('lists CCMax, 账号 1 and the labelled 账号 2 with whether each is set up, and nothing of New API Proxy', async () => {
+    mockApi(statementRoutes(404))
     render(<TencentStatement />)
     await openOctober()
-    await screen.findByRole('option', { name: 'ttttt（http://43.172.95.125:3000）' })
-    expect(screen.getByLabelText('上游实例')).toHaveValue('0')
-    await user.selectOptions(screen.getByLabelText('上游实例'), '6')
-    await user.click(screen.getByRole('button', { name: '保存上游' }))
-    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
-    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ proxy_profile_id: 6 })
+    const card = await screen.findByLabelText('数据源')
+    const item = (name: string) => within(card).getByText(name).closest('li')!
+    expect(within(item('CCMax')).getByText('已配置')).toBeInTheDocument()
+    expect(within(item('账号 1')).getByText('已配置')).toBeInTheDocument()
+    expect(within(item('皮皮号池')).getByText('未配置，不出账')).toBeInTheDocument()
+    expect(card.textContent).not.toMatch(/proxy/i)
+    expect(screen.queryByLabelText('上游实例')).not.toBeInTheDocument()
   })
 })
 
@@ -450,7 +452,6 @@ const pushSettings: TencentPushSettings = {
   statement_last_month: '2026-09',
   supplier_quota: { webhook_set: true, webhook_last4: 'abcd' },
   ccmax_report: { webhook: 'https://lark.example/ccmax', hours: '10,22' },
-  proxy_report: { webhook: '', hours: '' },
   ops_daily_spend: { enabled: true, webhook: 'https://lark.example/ops', daily_spend: false, daily_spend_hour: 9 },
 }
 
@@ -489,7 +490,6 @@ describe('腾讯一站 · 推送', () => {
     // The masked quota webhook is only sent when a new one is typed.
     expect(calls.filter((c) => c.method === 'PUT')[1].body).toEqual({
       ccmax_report: { webhook: 'https://lark.example/ccmax', hours: '9' },
-      proxy_report: { webhook: '', hours: '' },
       ops_daily_spend: { enabled: true, webhook: 'https://lark.example/ops', daily_spend: true, daily_spend_hour: 9 },
     })
   })

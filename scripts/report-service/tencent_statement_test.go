@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,32 +24,11 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// tencentOctoberSources are the October 2026 statement's source amounts (the
-// 长河理想公司10月对账单 attachment): proxy USD per vendor × model with its
-// channels, CC Max RMB per model, zhipu RMB per account × model.
+// tencentOctoberSources are the October 2026 statement's CC Max and zhipu
+// source amounts (the 长河理想公司10月对账单 attachment): CC Max RMB per
+// model, zhipu RMB per 账号 1 account × model.
 func tencentOctoberSources() []tencentSourceRow {
-	proxy := func(vendor, model string, usd float64, channels ...int64) []tencentSourceRow {
-		out := []tencentSourceRow{}
-		for i, ch := range channels {
-			r := tencentSourceRow{Platform: tencentPlatformProxy, Vendor: vendor, Model: model, Channel: ch}
-			if i == 0 {
-				r.Cost = usd
-			}
-			out = append(out, r)
-		}
-		return out
-	}
-	openai := []int64{151511, 151536, 151748, 151753, 151757, 151758, 151762, 151763}
-	rows := slices.Concat(
-		proxy("azure-claude", "claude-opus-4-8", 35.020738, 59814, 59846, 95705),
-		proxy("azure-claude", "claude-opus-5", 182.730832, 95705, 59814, 59846),
-		proxy("azure-claude", "claude-opus-5-5", 568.03554, 59846, 59814, 95705),
-		proxy("azure-openai", "gpt-5.5", 19.694958, openai...),
-		proxy("azure-openai", "gpt-5.6-sol", 509.832794, openai...),
-		proxy("azure-openai", "gpt-6-astra", 192.688568, append([]int64{41294, 54824, 54825}, openai...)...),
-		proxy("azure-openai", "gpt-6-sol", 440.774938, openai...),
-		proxy("azure-openai", "gpt-6.1-sol", 180.783626, openai...),
-	)
+	rows := []tencentSourceRow{}
 	for model, rmb := range map[string]float64{"claude-fable-5": 6964.29, "claude-fable-5-1": 15406.62, "claude-haiku-5-5": 0.38,
 		"claude-opus-4-8": 2216.95, "claude-opus-5": 964998.37, "claude-opus-5-5": 742015.34} {
 		rows = append(rows, tencentSourceRow{Platform: tencentPlatformCCMax, Vendor: tencentCCMaxVendor, Model: model, Cost: rmb})
@@ -69,9 +46,10 @@ func tencentOctoberSources() []tencentSourceRow {
 	return rows
 }
 
-// Golden: the October 2026 source amounts with October's parameters give
-// the invoice amounts of the statement settled with Tencent, per vendor and
-// in total; CC Max is one row; lines keep full precision.
+// Golden: the October 2026 CC Max and zhipu amounts with October's
+// parameters give the invoice amounts of the statement settled with Tencent;
+// CC Max is one row; lines keep full precision; 账号 2 rows stay apart from
+// 账号 1's but share the vendor's pricing and summary row.
 func TestTencentStatementGolden(t *testing.T) {
 	month := time.Date(2026, 10, 1, 0, 0, 0, 0, billingExportZone)
 	lines, summary, warnings := buildTencentStatement(tencentOctoberSources(), tencentDefaultMonthConfig(), month)
@@ -80,38 +58,39 @@ func TestTencentStatementGolden(t *testing.T) {
 	for _, s := range summary {
 		got[s.Vendor] = s.InvoiceRMB
 	}
-	assert.Equal(t, map[string]float64{"azure-claude": 4981.23, "azure-openai": 6545.72, "ConfluxCC": 802405.10, "zhipu": 159250.45}, got)
-	assert.Equal(t, 973182.50, tencentInvoiceTotal(summary))
-	assert.Equal(t, []string{"azure-claude", "azure-openai", "ConfluxCC", "zhipu"}, []string{summary[0].Vendor, summary[1].Vendor, summary[2].Vendor, summary[3].Vendor})
+	assert.Equal(t, map[string]float64{"ConfluxCC": 802405.10, "zhipu": 159250.45}, got)
+	assert.Equal(t, 961655.55, tencentInvoiceTotal(summary))
+	assert.Equal(t, []string{"ConfluxCC", "zhipu"}, []string{summary[0].Vendor, summary[1].Vendor})
 
-	require.Len(t, lines, 14)
-	cc := slices.DeleteFunc(slices.Clone(lines), func(l tencentLine) bool { return l.Platform != tencentPlatformCCMax })
-	require.Len(t, cc, 1, "CC Max is one row")
+	require.Len(t, lines, 6)
+	cc := lines[0]
 	assert.Equal(t, tencentLine{
 		LineKey:  "2026-10|ccmax|ConfluxCC||claude-fable-5, claude-fable-5-1, claude-haiku-5-5, claude-opus-4-8, claude-opus-5, claude-opus-5-5",
 		Platform: tencentPlatformCCMax, Pricing: tencentPricingCCMax, Supplier: "长河理想", BillMonth: 10, Vendor: "ConfluxCC",
 		Model:     "claude-fable-5, claude-fable-5-1, claude-haiku-5-5, claude-opus-4-8, claude-opus-5, claude-opus-5-5",
-		AccountID: "全部CCMax账户", Official: cc[0].Official, TaxRate: "含税", Discount: 0.5, Tencent: cc[0].Official / 7.2 * 0.5,
-		RefFxRate: 6.6728, InvoiceRMB: cc[0].Official / 7.2 * 0.5 * 6.6728, BillName: "长河理想公司10月对账单_CCMax官方日明细.csv", Source: "ccmax",
-	}, cc[0])
-	assert.InDelta(t, 1731601.95, cc[0].Official, 1e-6)
+		AccountID: "全部CCMax账户", Official: cc.Official, TaxRate: "含税", Discount: 0.5, Tencent: cc.Official / 7.2 * 0.5,
+		RefFxRate: 6.6728, InvoiceRMB: cc.Official / 7.2 * 0.5 * 6.6728, BillName: "长河理想公司10月对账单_CCMax官方日明细.csv", Source: "ccmax",
+	}, cc)
+	assert.InDelta(t, 1731601.95, cc.Official, 1e-6)
+	zhipu := lines[1]
+	assert.Equal(t, []any{"zhipu", "glm-5.3", "250546", "sk-nu****00002", "不另加税费", 0.75, 1.0, 91409.57 * 0.75, "长河理想公司10月对账单_zhipu原始账单.xlsx", "账号 1"},
+		[]any{zhipu.Vendor, zhipu.Model, zhipu.AccountID, zhipu.Key, zhipu.TaxRate, zhipu.Discount, zhipu.RefFxRate, zhipu.InvoiceRMB, zhipu.BillName, zhipu.Source})
 
-	first := lines[0]
-	assert.Equal(t, []any{"azure-claude", "claude-opus-4-8", "渠道 59814, 59846, 95705", "", "含票", 0.95, 6.6728, "长河理想公司10月对账单_newapi-proxy后台账单.zip"},
-		[]any{first.Vendor, first.Model, first.AccountID, first.Key, first.TaxRate, first.Discount, first.RefFxRate, first.BillName})
-	assert.InDelta(t, 35.020738*0.95*6.6728, first.InvoiceRMB, 1e-9, "no rounding per line")
-	astra := lines[5]
-	assert.Equal(t, "渠道 41294, 54824, 54825, 151511, 151536, 151748, 151753, 151757, 151758, 151762, 151763", astra.AccountID)
-	zhipu := lines[9]
-	assert.Equal(t, []any{"zhipu", "glm-5.3", "250546", "sk-nu****00002", "不另加税费", 0.75, 1.0, 91409.57 * 0.75, "长河理想公司10月对账单_zhipu原始账单.xlsx"},
-		[]any{zhipu.Vendor, zhipu.Model, zhipu.AccountID, zhipu.Key, zhipu.TaxRate, zhipu.Discount, zhipu.RefFxRate, zhipu.InvoiceRMB, zhipu.BillName})
+	// 账号 2's rows follow 账号 1's, even for the same account id and model.
+	rows := append(tencentOctoberSources(), tencentSourceRow{Platform: tencentPlatformSupplier2, Vendor: "zhipu", Model: "glm-5.3", Account: "250546", Key: "sk-xx****99999", Cost: 100})
+	lines, summary, _ = buildTencentStatement(rows, tencentDefaultMonthConfig(), month)
+	require.Len(t, lines, 7)
+	last := lines[6]
+	assert.Equal(t, []any{tencentPlatformSupplier2, "账号 2", "250546", "sk-xx****99999", tencentPricingRMB, 75.0},
+		[]any{last.Platform, last.Source, last.AccountID, last.Key, last.Pricing, last.InvoiceRMB})
+	assert.Equal(t, 159325.45, summary[1].InvoiceRMB)
 
 	// A vendor without an agreed discount is priced at 100% with a warning.
 	cfg := tencentDefaultMonthConfig()
-	cfg.Vendors[0].Discount = nil
-	rows := append(tencentOctoberSources(), tencentSourceRow{Platform: tencentPlatformThirdParty, Vendor: "minimax", Model: "abab", Account: "9", Cost: 10})
+	cfg.Vendors[3].Discount = nil // zhipu
+	rows = append(tencentOctoberSources(), tencentSourceRow{Platform: tencentPlatformSupplier2, Vendor: "minimax", Model: "abab", Account: "9", Cost: 10})
 	lines, summary, warnings = buildTencentStatement(rows, cfg, month)
-	assert.Equal(t, []string{"厂商 azure-openai 未配置折扣，暂按 100% 计算，请在账单参数里补上", "厂商 minimax 未配置折扣，暂按 100% 计算，请在账单参数里补上"}, warnings)
+	assert.Equal(t, []string{"厂商 minimax 未配置折扣，暂按 100% 计算，请在账单参数里补上", "厂商 zhipu 未配置折扣，暂按 100% 计算，请在账单参数里补上"}, warnings)
 	i := slices.IndexFunc(summary, func(s tencentSummaryRow) bool { return s.Vendor == "minimax" })
 	require.GreaterOrEqual(t, i, 0)
 	assert.Equal(t, []any{tencentPricingRMB, 10.0, "不另加税费"}, []any{summary[i].Pricing, summary[i].InvoiceRMB,
@@ -247,29 +226,37 @@ func TestTencentSchemaIdempotent(t *testing.T) {
 	}
 }
 
-// tencentPortal stubs the 账号上号 portal's WEB roster and bill/query. Bill
-// rows are filtered by the requested ids and days like the portal does, and
-// every bill query is recorded.
+// tencentPortal stubs the portal's WEB roster and bill/query for both logins:
+// the 账号 1 session's token sees roster / bill, the 账号 2 session's sees
+// roster2 / bill2. Bill rows are filtered by the requested ids and days like
+// the portal does, and every bill query is recorded per login.
 type tencentPortal struct {
-	roster  []map[string]any
-	bill    []map[string]any
-	queries []url.Values
+	roster, roster2   []map[string]any
+	bill, bill2       []map[string]any
+	queries, queries2 []url.Values
 }
+
+const tencentPortalToken2 = "stub-token-2"
 
 func newTencentPortal(t *testing.T, roster, bill []map[string]any) *tencentPortal {
 	p := &tencentPortal{roster: roster, bill: bill}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		second := r.Header.Get("Authorization") == "Bearer "+tencentPortalToken2
+		roster, bill, queries := p.roster, p.bill, &p.queries
+		if second {
+			roster, bill, queries = p.roster2, p.bill2, &p.queries2
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/supplier-account/api/supplier/accounts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"list": p.roster})
+			_ = json.NewEncoder(w).Encode(map[string]any{"list": roster})
 		case "/supplier-account/api/bill/query":
 			q := r.URL.Query()
-			p.queries = append(p.queries, q)
+			*queries = append(*queries, q)
 			ids := strings.Split(q.Get("account_ids"), ",")
 			from, to := q.Get("start_ds"), q.Get("end_ds")
 			list := []map[string]any{}
-			for _, b := range p.bill {
+			for _, b := range bill {
 				ds := strings.ReplaceAll(b["ds_text"].(string), "-", "")
 				if slices.Contains(ids, fmt.Sprint(b["account_id"])) && ds >= from && ds <= to {
 					list = append(list, b)
@@ -284,20 +271,23 @@ func newTencentPortal(t *testing.T, roster, bill []map[string]any) *tencentPorta
 	prevURL, prevUser, prevPass, prevNow := supplierAccountBaseURL, supplierAccountUsername, supplierAccountPassword, tencentNow
 	supplierAccountBaseURL, supplierAccountUsername, supplierAccountPassword = srv.URL, "portal-user", "portal-pass"
 	tencentNow = func() time.Time { return time.Date(2026, 11, 19, 12, 0, 0, 0, billingExportZone) }
-	supplierWeb.mu.Lock()
-	supplierWeb.token, supplierWeb.expiry = "stub-token", time.Now().Add(time.Hour)
-	supplierWeb.mu.Unlock()
+	for s, token := range map[*portalWebSession]string{supplierWeb: "stub-token", supplier2Web: tencentPortalToken2} {
+		s.mu.Lock()
+		s.token, s.expiry = token, time.Now().Add(time.Hour)
+		s.mu.Unlock()
+	}
 	t.Cleanup(func() {
 		supplierAccountBaseURL, supplierAccountUsername, supplierAccountPassword, tencentNow = prevURL, prevUser, prevPass, prevNow
 		supplierWeb.invalidate()
+		supplier2Web.invalidate()
 	})
 	return p
 }
 
-// tencentSeedOctober loads the schema, a stub portal, a stub upstream New API
-// and synthetic October 2026 cost of every platform, with cost a day before
-// and after the Beijing month.
-func tencentSeedOctober(t *testing.T) (*tencentPortal, *tencentUpstream) {
+// tencentSeedOctober loads the schema, a stub portal with both logins
+// configured, and synthetic October 2026 cost of every platform, with cost a
+// day before and after the Beijing month.
+func tencentSeedOctober(t *testing.T) *tencentPortal {
 	tencentTestDB(t)
 	for _, ddl := range append(append([]string{}, v2SchemaStatements...), tencentSchemaStatements...) {
 		_, err := db.Exec(ddl)
@@ -318,6 +308,17 @@ func tencentSeedOctober(t *testing.T) (*tencentPortal, *tencentUpstream) {
 		{"account_id": 1002, "ds_text": "2026-10-20", "cost": 10.0}, // no model: the account's first
 		{"account_id": 1003, "ds_text": "2026-10-15", "model": "claude-opus-4-1", "cost": 999.0},
 	})
+	portal.roster2 = []map[string]any{
+		{"id": 5001, "provider": "zhipu", "account_alias": "zhipu-2", "api_key": "sk-z2XXXXXXXXXXXX55555", "model": "glm-5.3"},
+		{"id": 5002, "provider": "claude", "account_alias": "cc-2", "api_key": "y"},
+	}
+	portal.bill2 = []map[string]any{
+		{"account_id": 5001, "ds_text": "2026-10-10", "model": "glm-5.3", "cost": 40.0},
+		{"account_id": 5001, "ds_text": "2026-11-01", "model": "glm-5.3", "cost": 400.0},
+		{"account_id": 5002, "ds_text": "2026-10-10", "model": "claude-opus-4-1", "cost": 888.0},
+	}
+	require.NoError(t, supplierConfigSet(cfgSupplier2Username, "portal-user-2"))
+	require.NoError(t, supplierConfigSet(cfgSupplier2Password, "portal-pass-2"))
 	bj := func(y int, m time.Month, d, h int) int64 {
 		return time.Date(y, m, d, h, 0, 0, 0, billingExportZone).Unix()
 	}
@@ -334,169 +335,85 @@ func tencentSeedOctober(t *testing.T) (*tencentPortal, *tencentUpstream) {
 		`INSERT INTO rs_ccmax_daily_bill_model (remote_account_id, ds, model, cost_micro, updated_at) VALUES
 		   (2001, '2026-10-01', 'claude-opus-4-1', 20000000, 0), (2001, '2026-10-01', 'claude-sonnet-4-5', 15000000, 0),
 		   (2002, '2026-10-12', 'claude-haiku-4-5', 7000000, 0), (2002, '2026-10-12', 'claude-opus-4-1', 0, 0)`,
+		// New API Proxy is retired: its channels are not billed any more.
 		`CREATE TABLE proxy_channel_ownership (remote_channel_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, created_at BIGINT NOT NULL)`,
-		`INSERT INTO proxy_channel_ownership VALUES (3001, 3, 0), (3002, 3, 0), (3003, 3, 0), (3004, 3, 0)`,
+		`INSERT INTO proxy_channel_ownership VALUES (3001, 3, 0)`,
 	} {
 		_, err := db.Exec(s)
 		require.NoError(t, err, "%.80s", s)
 	}
-	// Upstream: 250,000 quota per USD; #3001 is rate-limited twice and has
-	// 1 USD outside its model list, #3003 fails, #3004 had no usage.
-	prevWait := tencentProxyRetryWait
-	tencentProxyRetryWait = time.Millisecond
-	t.Cleanup(func() { tencentProxyRetryWait = prevWait })
-	upstream := newTencentUpstream(t, 250000, map[int64]tencentUpstreamChannel{
-		3001: {Name: "ch-a", Type: 3, Models: "gpt-5,gpt-6", Quota: 1_750_000, ModelQuota: map[string]int64{"gpt-5": 1_000_000, "gpt-6": 500_000}, Limited: 2},
-		3002: {Name: "ch-b", Type: 3, Models: "gpt-5,claude-x", Quota: 1_000_000, ModelQuota: map[string]int64{"gpt-5": 500_000, "claude-x": 500_000}},
-		3003: {Fail: true},
-		3004: {Name: "ch-idle", Type: 1, Models: "gpt-5"},
-	})
-	return portal, upstream
+	return portal
 }
 
-type tencentUpstreamChannel struct {
-	Name, Models string
-	Type         int
-	Quota        int64
-	ModelQuota   map[string]int64
-	Fail         bool
-	// Limited answers 429 to that many log/stat calls before succeeding.
-	Limited int
-}
-
-// tencentUpstream stubs newapi-proxy's upstream New API admin endpoints and
-// records every request.
-type tencentUpstream struct {
-	requests []*http.Request
-}
-
-func newTencentUpstream(t *testing.T, quotaPerUnit float64, channels map[int64]tencentUpstreamChannel) *tencentUpstream {
-	u := &tencentUpstream{}
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		u.requests = append(u.requests, r.Clone(context.Background()))
-		mu.Unlock()
-		if r.Header.Get("Authorization") != "upstream-token" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		id, _ := strconv.ParseInt(r.URL.Query().Get("channel"), 10, 64)
-		if rest, ok := strings.CutPrefix(r.URL.Path, "/api/channel/"); ok {
-			id, _ = strconv.ParseInt(rest, 10, 64)
-		}
-		mu.Lock()
-		ch := channels[id]
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/api/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"quota_per_unit": quotaPerUnit}})
-		case ch.Fail:
-			http.Error(w, "boom", http.StatusBadGateway)
-		case r.URL.Path == "/api/log/stat" && ch.Limited > 0:
-			mu.Lock()
-			ch.Limited--
-			channels[id] = ch
-			mu.Unlock()
-			http.Error(w, "", http.StatusTooManyRequests)
-		case r.URL.Path == "/api/log/stat":
-			quota := ch.Quota
-			if model := r.URL.Query().Get("model_name"); model != "" {
-				quota = ch.ModelQuota[model]
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"quota": quota}})
-		case strings.HasPrefix(r.URL.Path, "/api/channel/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"name": ch.Name, "type": ch.Type, "models": ch.Models}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	// The upstream is a remote profile, as on dev (ttttt).
-	enc, err := encryptRemoteToken("upstream-token")
-	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO remote_newapi_profile (id, name, host, user_id, access_token_enc) VALUES (6, 'ttttt', $1, 1, $2)`, srv.URL, enc)
-	require.NoError(t, err)
-	require.NoError(t, supplierConfigSet(cfgTencentProxyProfileID, "6"))
-	return u
-}
-
-// The three sources for exactly the Beijing month: proxy per vendor × model
-// across channels, one ConfluxCC row for every CC Max account, 3P per
-// account × model from the portal's bill of the non-claude roster.
+// The sources for exactly the Beijing month: one ConfluxCC row for every CC
+// Max account, then 账号 1 and 账号 2 per account × model from each login's
+// portal bill of its non-claude roster; nothing from New API Proxy.
 func TestTencentLoadSources(t *testing.T) {
-	portal, upstream := tencentSeedOctober(t)
+	portal := tencentSeedOctober(t)
 	start, end, err := tencentMonthRange("2026-10")
 	require.NoError(t, err)
 	meta, lines, summary, warnings, err := tencentLiveStatement(start, end)
 	require.NoError(t, err)
-	require.Len(t, warnings, 3)
-	assert.Equal(t, "proxy: 渠道 #3001 有 1.00 USD 不属于渠道当前模型列表，记为「其它模型」", warnings[0])
-	assert.Regexp(t, `^proxy: 渠道 #3003 取数失败（.*502.*），未出账$`, warnings[1])
-	assert.Equal(t, "厂商 anthropic 未配置折扣，暂按 100% 计算，请在账单参数里补上", warnings[2])
+	assert.Equal(t, []string{"厂商 anthropic 未配置折扣，暂按 100% 计算，请在账单参数里补上"}, warnings)
 	assert.Equal(t, tencentDefaultMonthConfig(), meta.Config)
 	assert.Equal(t, time.Date(2026, 10, 23, 9, 0, 0, 0, billingExportZone).Unix(), meta.CCMaxFirstAccount)
-
-	// Every upstream call carries the profile's credentials; each stat covers
-	// exactly the Beijing month.
-	stats := []url.Values{}
-	for _, r := range upstream.requests {
-		assert.Equal(t, "upstream-token", r.Header.Get("Authorization"), r.URL.Path)
-		assert.Equal(t, "1", r.Header.Get("New-Api-User"), r.URL.Path)
-		if r.URL.Path == "/api/log/stat" {
-			q := r.URL.Query()
-			assert.Equal(t, []string{"2", "1790784000", "1793462400"}, []string{q.Get("type"), q.Get("start_timestamp"), q.Get("end_timestamp")})
-			stats = append(stats, q)
-		}
-	}
-	assert.Contains(t, stats, url.Values{"type": {"2"}, "channel": {"3002"}, "model_name": {"claude-x"},
-		"start_timestamp": {"1790784000"}, "end_timestamp": {"1793462400"}})
 	require.Len(t, portal.queries, 1)
 	assert.Equal(t, "1001,1002,1004", portal.queries[0].Get("account_ids"), "claude accounts are CC Max's")
+	require.Len(t, portal.queries2, 1)
+	assert.Equal(t, "5001", portal.queries2[0].Get("account_ids"))
 
 	type row struct {
-		C, D, E, F, H string
-		G, L          float64
+		Source, C, D, E, F, H string
+		G, L                  float64
 	}
 	got := []row{}
 	for _, l := range lines {
 		assert.Equal(t, "长河理想", l.Supplier)
 		assert.Equal(t, 10, l.BillMonth)
-		got = append(got, row{l.Vendor, l.Model, l.AccountID, l.Key, l.TaxRate, tencentRound(l.Official, 6), tencentRound(l.InvoiceRMB, 6)})
+		got = append(got, row{l.Source, l.Vendor, l.Model, l.AccountID, l.Key, l.TaxRate, tencentRound(l.Official, 6), tencentRound(l.InvoiceRMB, 6)})
 	}
 	assert.Equal(t, []row{
-		{"azure-claude", "claude-x", "渠道 3002", "", "含票", 2, tencentRound(2*0.95*6.6728, 6)},
-		{"azure-openai", "gpt-5", "渠道 3001, 3002", "", "含票", 6, tencentRound(6*0.73*6.6728, 6)},
-		{"azure-openai", "gpt-6", "渠道 3001", "", "含票", 2, tencentRound(2*0.73*6.6728, 6)},
-		{"azure-openai", "其它模型", "渠道 3001", "", "含票", 1, tencentRound(0.73*6.6728, 6)},
-		{"ConfluxCC", "Claude（CC Max 订阅）, claude-haiku-4-5, claude-opus-4-1, claude-sonnet-4-5", "全部CCMax账户", "", "含税",
+		{"ccmax", "ConfluxCC", "Claude（CC Max 订阅）, claude-haiku-4-5, claude-opus-4-1, claude-sonnet-4-5", "全部CCMax账户", "", "含税",
 			49, tencentRound(49/7.2*0.5*6.6728, 6)},
-		{"anthropic", "claude-opus-4-1", "1001", "sk-an****tegAA", "不另加税费", 27, 27},
-		{"anthropic", "claude-sonnet-4-5", "1001", "sk-an****tegAA", "不另加税费", 50, 50},
-		{"zhipu", "glm-5.3", "1002", "sk-nu****00002", "不另加税费", 120, 90},
-		{"zhipu", "glm-5.3-flash", "1002", "sk-nu****00002", "不另加税费", 10, 7.5},
+		{"账号 1", "anthropic", "claude-opus-4-1", "1001", "sk-an****tegAA", "不另加税费", 27, 27},
+		{"账号 1", "anthropic", "claude-sonnet-4-5", "1001", "sk-an****tegAA", "不另加税费", 50, 50},
+		{"账号 1", "zhipu", "glm-5.3", "1002", "sk-nu****00002", "不另加税费", 120, 90},
+		{"账号 1", "zhipu", "glm-5.3-flash", "1002", "sk-nu****00002", "不另加税费", 10, 7.5},
+		{"账号 2", "zhipu", "glm-5.3", "5001", "sk-z2****55555", "不另加税费", 40, 30},
 	}, got)
 	invoice := map[string]float64{}
 	for _, s := range summary {
 		invoice[s.Vendor] = s.InvoiceRMB
 	}
-	assert.Equal(t, map[string]float64{"azure-claude": 12.68, "azure-openai": 43.84, "ConfluxCC": 22.71, "anthropic": 77, "zhipu": 97.5}, invoice)
-	assert.Equal(t, 253.73, tencentInvoiceTotal(summary))
+	assert.Equal(t, map[string]float64{"ConfluxCC": 22.71, "anthropic": 77, "zhipu": 127.5}, invoice)
+	assert.Equal(t, 227.21, tencentInvoiceTotal(summary))
 
 	// The current month's bill runs to today; months beyond the portal's
 	// retention say so.
 	portal.queries = nil
 	start, end, err = tencentMonthRange("2026-11")
 	require.NoError(t, err)
-	_, _, err = loadTencentThirdPartyRows(start, end, tencentNow())
+	_, _, err = loadTencentPortalRows(tencentPlatformThirdParty, supplierWeb, start, end, tencentNow())
 	require.NoError(t, err)
 	assert.Equal(t, "20261119", portal.queries[0].Get("end_ds"))
 	start, end, err = tencentMonthRange("2026-08")
 	require.NoError(t, err)
-	_, warnings, err = loadTencentThirdPartyRows(start, end, tencentNow())
+	_, warnings, err = loadTencentPortalRows(tencentPlatformSupplier2, supplier2Web, start, end, tencentNow())
 	require.NoError(t, err)
-	assert.Equal(t, []string{"third_party: 门户只保留近 90 天账单，2026-08-21 之前的日期没有数据"}, warnings)
+	assert.Equal(t, []string{"账号 2：门户只保留近 90 天账单，2026-08-21 之前的日期没有数据"}, warnings)
+
+	// Without the 账号 2 login the statement still answers, with 账号 1 and
+	// CC Max, and says 账号 2 is not billed.
+	require.NoError(t, supplierConfigSet(cfgSupplier2Password, ""))
+	code, body := tencentDo(t, tencentTestRouter(), http.MethodGet, "/api/tencent/statement?month=2026-10&live=1")
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Contains(t, body["warnings"], "账号 2：门户 WEB 登录未配置（账号上号 → 账号 2 设置用户名和密码），账号 2 未出账")
+	sources := map[string]int{}
+	for _, l := range body["lines"].([]any) {
+		sources[l.(map[string]any)["source"].(string)]++
+	}
+	assert.Equal(t, map[string]int{"ccmax": 1, "账号 1": 4}, sources)
+	assert.Equal(t, 197.21, body["total_invoice_rmb"])
 }
 
 // A month uses its own config, else the latest earlier month's, else the
@@ -581,7 +498,7 @@ func tencentSnapshotTotal(t *testing.T, r *gin.Engine) (string, float64) {
 // 生成 → draft follows the source data on 重新生成 → 确认 freezes it: later
 // source and config changes do not reach it and regenerating is refused.
 func TestTencentSnapshotLifecycle(t *testing.T) {
-	portal, _ := tencentSeedOctober(t)
+	portal := tencentSeedOctober(t)
 	r := tencentTestRouter()
 
 	code, _ := tencentDo(t, r, http.MethodPost, "/api/tencent/statements/2026-10/regenerate")
@@ -590,17 +507,17 @@ func TestTencentSnapshotLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	status, total := tencentSnapshotTotal(t, r)
 	assert.Equal(t, tencentStatementDraft, status)
-	assert.Equal(t, 253.73, total)
+	assert.Equal(t, 227.21, total)
 	code, _ = tencentDo(t, r, http.MethodPost, "/api/tencent/statements/2026-10/generate")
 	assert.Equal(t, http.StatusConflict, code, "generate twice")
 
 	portal.bill = append(portal.bill, map[string]any{"account_id": 1002, "ds_text": "2026-10-20", "model": "glm-5.3", "cost": 100.0}) // +75 at 0.75
 	_, total = tencentSnapshotTotal(t, r)
-	assert.Equal(t, 253.73, total, "a draft only changes when regenerated")
+	assert.Equal(t, 227.21, total, "a draft only changes when regenerated")
 	code, _ = tencentDo(t, r, http.MethodPost, "/api/tencent/statements/2026-10/regenerate")
 	require.Equal(t, http.StatusOK, code)
 	_, total = tencentSnapshotTotal(t, r)
-	assert.Equal(t, 328.73, total)
+	assert.Equal(t, 302.21, total)
 
 	code, _ = tencentDo(t, r, http.MethodPost, "/api/tencent/statements/2026-10/confirm")
 	require.Equal(t, http.StatusOK, code)
@@ -617,13 +534,13 @@ func TestTencentSnapshotLifecycle(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, code, body)
 	status, total = tencentSnapshotTotal(t, r)
 	assert.Equal(t, tencentStatementConfirmed, status)
-	assert.Equal(t, 328.73, total, "a confirmed month ignores later source and config changes")
+	assert.Equal(t, 302.21, total, "a confirmed month ignores later source and config changes")
 
 	// Exports read the snapshot and its config: the whole statement or one
 	// vendor.
 	for path, rows := range map[string]int{
-		"/api/tencent/statements/2026-10/export":              10,
-		"/api/tencent/statements/2026-10/export?vendor=zhipu": 3,
+		"/api/tencent/statements/2026-10/export":              7,
+		"/api/tencent/statements/2026-10/export?vendor=zhipu": 4,
 	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -637,12 +554,30 @@ func TestTencentSnapshotLifecycle(t *testing.T) {
 	}
 	code, _ = tencentDo(t, r, http.MethodGet, "/api/tencent/statements/2026-10/export?vendor=nobody")
 	assert.Equal(t, http.StatusNotFound, code)
+
+	// A month confirmed while New API Proxy was billed keeps its proxy line,
+	// priced and noted as it was.
+	cfgJSON, _ := json.Marshal(tencentStatementMeta{Month: "2026-09", Config: tencentDefaultMonthConfig()})
+	_, err = db.Exec(`INSERT INTO rs_tencent_statement (month, status, fx_rate, ref_fx_rate, params, generated_at, confirmed_at)
+		VALUES ('2026-09', 'confirmed', 7.2, 6.6728, $1, 1, 2)`, string(cfgJSON))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO rs_tencent_statement_line (month, seq, line_key, platform, pricing, user_id, supplier, bill_month, vendor, model,
+		  account_id, official_usd, tax_rate, discount, tencent_usd, ref_fx_rate, invoice_rmb, source)
+		VALUES ('2026-09', 0, 'k', 'proxy', 'usd', 0, '长河理想', 9, 'azure-openai', 'gpt-5', '渠道 1', 10, '含票', 0.73, 7.3, 6.6728, 48.71144, 'newapi proxy')`)
+	require.NoError(t, err)
+	code, body = tencentDo(t, r, http.MethodGet, "/api/tencent/statements/2026-09")
+	require.Equal(t, http.StatusOK, code, body)
+	line := body["lines"].([]any)[0].(map[string]any)
+	assert.Equal(t, []any{"proxy", "newapi proxy", 48.71144}, []any{line["platform"], line["source"], line["invoice_rmb"]})
+	assert.Equal(t, "newapi proxy；原金额USD，已应用约定折扣", body["summary"].([]any)[0].(map[string]any)["note"])
+	assert.Equal(t, 48.71, body["total_invoice_rmb"])
 }
 
 // The October export is laid out like the statement settled with Tencent:
-// sheet order, headers word for word, the parameter block, number formats,
-// and formulas (I/K referring to the parameters, J/L, SUMIFS and the total)
-// that evaluate to the golden amounts.
+// sheet order, headers word for word, the parameter block (the discounts of
+// the vendors on the statement), number formats, and formulas (I/K referring
+// to the parameters, J/L, SUMIFS and the total) that evaluate to the golden
+// amounts.
 func TestTencentStatementWorkbook(t *testing.T) {
 	month := time.Date(2026, 10, 1, 0, 0, 0, 0, billingExportZone)
 	lines, _, _ := buildTencentStatement(tencentOctoberSources(), tencentDefaultMonthConfig(), month)
@@ -661,7 +596,7 @@ func TestTencentStatementWorkbook(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"供应商名称", "账单月份", "模型厂商名称", "模型名称", "账号ID", "key", "付给官方的费用（不区分币种）", "税率",
 		"对应折扣", "腾讯支付金额（不区分币种）", "参考汇率\nhttps://www.kylc.com/huilv/d-boc-usd.html", "开票金额（RMB/元）", "官方导出的账单名称"}, rows[0])
-	assert.Len(t, rows, 15)
+	assert.Len(t, rows, 7)
 	rows, err = f.GetRows("汇总表")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"供应商名称", "账单月份", "模型厂商名称", "付给官方的费用（不区分币种）", "开票金额（RMB/元）", "备注"}, rows[0])
@@ -696,50 +631,50 @@ func TestTencentStatementWorkbook(t *testing.T) {
 
 	// 汇总表: vendors, total, parameters and notes where the template has them.
 	for cell, want := range map[string]string{
-		"A2": "长河理想", "B2": "10", "C2": "azure-claude", "C3": "azure-openai", "C4": "ConfluxCC", "C5": "zhipu",
-		"F2": "newapi proxy；原金额USD，已应用约定折扣", "F4": "CCMax；原RMB÷7.2×折扣×汇率，含税", "F5": "zhipu；人民币原价×折扣，不另加税费、不换汇",
-		"A6": "开票金额合计", "A8": "2026-11-01 现汇卖出价", "D8": "中国银行美元现汇卖出价，人民币/1美元",
-		"A9": "CCMax RMB/USD 除数", "D9": "CCMax原RMB金额 ÷ 7.2 × 折扣 × 本期汇率（含税）",
-		"A10": "Azure OpenAI 折扣", "D10": "计费期间：2026-10-01 00:00至2026-11-01 00:00（北京时间，结束不含）",
-		"A11": "Azure Claude 折扣", "D11": "计算保留原精度，金额显示2位；按来源及模型厂商汇总后四舍五入到分",
-		"A12": "CCMax折扣（含税）", "D12": "zhipu 折扣", "F12": "人民币计价，不另加税费",
-		"A13": "汇率来源：https://www.kylc.com/huilv/d-boc-usd.html（2026-11-01）",
-		"A14": "账单期：2026年10月1日—10月31日（北京时间）。后台原始账单单独附送。",
-		"A15": "CCMax：官方账户日账单，首次账户创建于10月23日；10月1日至22日无账户",
-		"A16": "原始账单作为独立附件，本工作簿包含对账汇总与API账单明细",
+		"A2": "长河理想", "B2": "10", "C2": "ConfluxCC", "C3": "zhipu",
+		"F2": "CCMax；原RMB÷7.2×折扣×汇率，含税", "F3": "zhipu；人民币原价×折扣，不另加税费、不换汇",
+		"A4": "开票金额合计", "A6": "2026-11-01 现汇卖出价", "D6": "中国银行美元现汇卖出价，人民币/1美元",
+		"A7": "CCMax RMB/USD 除数", "D7": "CCMax原RMB金额 ÷ 7.2 × 折扣 × 本期汇率（含税）",
+		"A8": "CCMax折扣（含税）", "D8": "计费期间：2026-10-01 00:00至2026-11-01 00:00（北京时间，结束不含）",
+		"A9": "zhipu 折扣", "D9": "计算保留原精度，金额显示2位；按来源及模型厂商汇总后四舍五入到分",
+		"A10": "汇率来源：https://www.kylc.com/huilv/d-boc-usd.html（2026-11-01）",
+		"A11": "账单期：2026年10月1日—10月31日（北京时间）。后台原始账单单独附送。",
+		"A12": "CCMax：官方账户日账单，首次账户创建于10月23日；10月1日至22日无账户",
+		"A13": "原始账单作为独立附件，本工作簿包含对账汇总与API账单明细",
 	} {
 		assert.Equal(t, want, value("汇总表", cell), cell)
 	}
-	for cell, want := range map[string]float64{"B8": 6.6728, "B9": 7.2, "B10": 0.73, "B11": 0.95, "B12": 0.5, "E12": 0.75} {
+	assert.Empty(t, value("汇总表", "A14"))
+	summaryRows, err := f.GetRows("汇总表")
+	require.NoError(t, err)
+	assert.NotContains(t, fmt.Sprint(summaryRows), "Azure", "no discount of a vendor off the statement")
+	for cell, want := range map[string]float64{"B6": 6.6728, "B7": 7.2, "B8": 0.5, "B9": 0.75} {
 		assert.Equal(t, want, calc("汇总表", cell), cell)
 	}
-	assert.Equal(t, `SUMIFS('API账单'!$G$2:$G$15,'API账单'!$C$2:$C$15,C2)`, formula("汇总表", "D2"))
-	assert.Equal(t, `ROUND(SUMIFS('API账单'!$L$2:$L$15,'API账单'!$C$2:$C$15,C2),2)`, formula("汇总表", "E2"))
-	assert.Equal(t, `ROUND(SUM(E2:E5),2)`, formula("汇总表", "E6"))
-	for cell, want := range map[string]float64{"E2": 4981.23, "E3": 6545.72, "E4": 802405.10, "E5": 159250.45, "E6": 973182.50} {
+	assert.Equal(t, `SUMIFS('API账单'!$G$2:$G$7,'API账单'!$C$2:$C$7,C2)`, formula("汇总表", "D2"))
+	assert.Equal(t, `ROUND(SUMIFS('API账单'!$L$2:$L$7,'API账单'!$C$2:$C$7,C2),2)`, formula("汇总表", "E2"))
+	assert.Equal(t, `ROUND(SUM(E2:E3),2)`, formula("汇总表", "E4"))
+	for cell, want := range map[string]float64{"E2": 802405.10, "E3": 159250.45, "E4": 961655.55} {
 		assert.InDelta(t, want, calc("汇总表", cell), 1e-6, cell)
 	}
-	assert.Equal(t, tencentFmtUSD, numFmt("汇总表", "D2"))
-	assert.Equal(t, tencentFmtRMB, numFmt("汇总表", "D4"))
-	assert.Equal(t, tencentFmtRMB, numFmt("汇总表", "E6"))
-	assert.Equal(t, "0.0000", numFmt("汇总表", "B8"))
+	assert.Equal(t, tencentFmtRMB, numFmt("汇总表", "D2"))
+	assert.Equal(t, tencentFmtRMB, numFmt("汇总表", "E4"))
+	assert.Equal(t, "0.0000", numFmt("汇总表", "B6"))
 
 	// API账单: the template's formula per pricing method.
 	for cell, want := range map[string]string{
-		"I2": `'汇总表'!$B$11`, "J2": "G2*I2", "K2": `'汇总表'!$B$8`, "L2": "J2*K2",
-		"I5":  `'汇总表'!$B$10`,
-		"I10": `'汇总表'!$B$12`, "J10": `G10/'汇总表'!$B$9*I10`, "K10": `'汇总表'!$B$8`, "L10": "J10*K10",
-		"I11": `'汇总表'!$E$12`, "J11": "G11*I11", "L11": "J11*K11",
+		"I2": `'汇总表'!$B$8`, "J2": `G2/'汇总表'!$B$7*I2`, "K2": `'汇总表'!$B$6`, "L2": "J2*K2",
+		"I3": `'汇总表'!$B$9`, "J3": "G3*I3", "L3": "J3*K3",
 	} {
 		assert.Equal(t, want, formula("API账单", cell), cell)
 	}
-	assert.Equal(t, 1.0, calc("API账单", "K11"))
+	assert.Equal(t, 1.0, calc("API账单", "K3"))
 	assert.Equal(t, []string{"ConfluxCC", "全部CCMax账户", "含税", "长河理想公司10月对账单_CCMax官方日明细.csv"},
-		[]string{value("API账单", "C10"), value("API账单", "E10"), value("API账单", "H10"), value("API账单", "M10")})
-	assert.Equal(t, "sk-nu****00002", value("API账单", "F11"))
+		[]string{value("API账单", "C2"), value("API账单", "E2"), value("API账单", "H2"), value("API账单", "M2")})
+	assert.Equal(t, "sk-nu****00002", value("API账单", "F3"))
 	for cell, want := range map[string]string{
-		"G2": tencentFmtUSD, "J2": tencentFmtUSD, "L2": tencentFmtRMB, "I2": "0%", "K2": "0.0000", "C2": "0_ ",
-		"G10": tencentFmtRMB, "J10": tencentFmtUSD, "G11": tencentFmtRMB, "J11": tencentFmtRMB,
+		"G2": tencentFmtRMB, "J2": tencentFmtUSD, "L2": tencentFmtRMB, "I2": "0%", "K2": "0.0000", "C2": "0_ ",
+		"G3": tencentFmtRMB, "J3": tencentFmtRMB,
 	} {
 		assert.Equal(t, want, numFmt("API账单", cell), cell)
 	}
@@ -820,9 +755,10 @@ func tencentLoginGates(t *testing.T, r *gin.Engine, username, password string) m
 	return out
 }
 
-// 统一新建用户: each platform role logs in and passes its platform's gate
-// (proxy: the row newapi-proxy's login reads), the manager link is written,
-// the generated password is returned once and never logged or listed.
+// 统一新建用户: each platform role logs in and passes its platform's gate,
+// the manager link is written, the generated password is returned once and
+// never logged or listed; the retired proxy role is refused. The list counts
+// each user's 账号 1, 账号 2 and CC Max accounts.
 func TestTencentUserCreate(t *testing.T) {
 	tencentTestDB(t)
 	for _, ddl := range append(append([]string{}, v2SchemaStatements...), tencentSchemaStatements...) {
@@ -854,7 +790,6 @@ func TestTencentUserCreate(t *testing.T) {
 	for _, tc := range []struct{ username, body string }{
 		{"sup1", `{"username":"sup1","studio":"Studio A","role":"supplier_01"}`},
 		{"cc1", fmt.Sprintf(`{"username":"cc1","studio":"CC Co","role":"supplier_ccmax","manager_id":%d}`, manager.ID)},
-		{"px1", `{"username":"px1","studio":"Proxy Co","role":"proxy"}`},
 	} {
 		code, u := create(tc.body)
 		require.Equal(t, http.StatusOK, code, tc.username)
@@ -868,9 +803,10 @@ func TestTencentUserCreate(t *testing.T) {
 		"studio required":           `{"username":"nostudio","studio":"  ","role":"supplier_01"}`,
 		"unknown role":              `{"username":"bad1","studio":"X","role":"admin"}`,
 		"KHub is not Tencent":       `{"username":"sup2","studio":"Studio B","role":"supplier_02"}`,
+		"New API Proxy is retired":  `{"username":"px1","studio":"Proxy Co","role":"proxy"}`,
 		"manager on non-CC Max":     fmt.Sprintf(`{"username":"bad2","studio":"X","role":"supplier_01","manager_id":%d}`, manager.ID),
 		"manager must be a manager": fmt.Sprintf(`{"username":"bad3","studio":"X","role":"supplier_ccmax","manager_id":%d}`, users["sup1"].ID),
-		"username charset / length": `{"username":"a b","studio":"X","role":"proxy"}`,
+		"username charset / length": `{"username":"a b","studio":"X","role":"supplier_01"}`,
 	} {
 		code, _ := create(body)
 		want := http.StatusBadRequest
@@ -889,16 +825,12 @@ func TestTencentUserCreate(t *testing.T) {
 		"sup1": {"supplier-account": allowed, "keyhub": forbidden, "ccmax": forbidden},
 		"cc1":  {"supplier-account": forbidden, "keyhub": forbidden, "ccmax": allowed},
 		"mgr1": {"supplier-account": forbidden, "keyhub": forbidden, "ccmax": allowed},
-		"px1":  {"supplier-account": forbidden, "keyhub": forbidden, "ccmax": forbidden},
 	} {
 		assert.Equal(t, want, tencentLoginGates(t, r, name, users[name].Password), name)
 	}
-	// newapi-proxy's login: the row by username, enabled, bcrypt match.
 	var hash string
-	var status int
-	require.NoError(t, db.QueryRow(`SELECT password_hash, status FROM rs_auth_user WHERE username = 'px1'`).Scan(&hash, &status))
-	assert.Equal(t, 1, status)
-	assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(users["px1"].Password)))
+	require.NoError(t, db.QueryRow(`SELECT password_hash FROM rs_auth_user WHERE username = 'sup1'`).Scan(&hash))
+	assert.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(users["sup1"].Password)))
 
 	// The V2 role is bound with the user.
 	var v2Role string
@@ -908,9 +840,10 @@ func TestTencentUserCreate(t *testing.T) {
 	// The list carries per-platform counts and never a password or hash.
 	_, err := db.Exec(`INSERT INTO rs_supplier_account (uploaded_by, provider, remote_account_id, created_at, updated_at) VALUES ($1, 'openai', 9001, 0, 0)`, users["sup1"].ID)
 	require.NoError(t, err)
-	_, err = db.Exec(`CREATE TABLE proxy_channel_ownership (remote_channel_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, created_at BIGINT NOT NULL)`)
-	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO proxy_channel_ownership VALUES (31, $1, 0), (32, $1, 0)`, users["px1"].ID)
+	// 账号 2 accounts are assigned on the 账号 2 page; a CC Max user may own
+	// some too.
+	_, err = db.Exec(`INSERT INTO rs_supplier2_owner (remote_account_id, user_id, updated_at) VALUES (51, $1, 0), (52, $1, 0), (53, $2, 0)`,
+		users["sup1"].ID, users["cc1"].ID)
 	require.NoError(t, err)
 	// A KHub (supplier_02) user made on KHub's own pages belongs to no
 	// Tencent platform.
@@ -927,14 +860,17 @@ func TestTencentUserCreate(t *testing.T) {
 		byName[u.Username] = u
 	}
 	assert.Equal(t, int64(1), byName["sup1"].SupplierAccounts)
-	assert.Equal(t, int64(2), byName["px1"].ProxyChannels)
+	assert.Equal(t, int64(2), byName["sup1"].Supplier2Accounts)
 	assert.Equal(t, "mgr1", byName["cc1"].ManagerUsername)
 	assert.Equal(t, int64(1), byName["mgr1"].Members)
-	assert.Equal(t, []string{tencentPlatformThirdParty}, byName["sup1"].Platforms)
+	assert.Equal(t, []string{tencentPlatformThirdParty, tencentPlatformSupplier2}, byName["sup1"].Platforms)
+	assert.Equal(t, []string{tencentPlatformCCMax, tencentPlatformSupplier2}, byName["cc1"].Platforms)
 	assert.Empty(t, byName["khub1"].Platforms)
 	assert.Empty(t, byName["khub1"].RoleName)
-	_, sup2Created := byName["sup2"]
-	assert.False(t, sup2Created, "supplier_02 is refused")
+	for _, name := range []string{"sup2", "px1"} {
+		_, created := byName[name]
+		assert.False(t, created, name)
+	}
 	assert.NotContains(t, resp, "password")
 	for _, u := range users {
 		assert.NotContains(t, resp, u.Password)
@@ -942,14 +878,16 @@ func TestTencentUserCreate(t *testing.T) {
 	}
 	assert.Contains(t, logs.String(), "created supplier_01 user")
 
-	code, resp = tencentAdminJSON(t, r, http.MethodGet, "/api/tencent/users?platform=proxy", "")
+	code, resp = tencentAdminJSON(t, r, http.MethodGet, "/api/tencent/users?platform=supplier2", "")
 	require.Equal(t, http.StatusOK, code)
 	require.NoError(t, json.Unmarshal([]byte(resp), &list))
 	names := []string{}
 	for _, u := range list.List {
 		names = append(names, u.Username)
 	}
-	assert.Equal(t, []string{"px1"}, names)
+	assert.Equal(t, []string{"sup1", "cc1"}, names)
+	code, _ = tencentAdminJSON(t, r, http.MethodGet, "/api/tencent/users?platform=proxy", "")
+	assert.Equal(t, http.StatusBadRequest, code)
 
 	// V2 user creation: supplier_01 / supplier_02 now land on their own V1
 	// tier and reach their platform.
@@ -1040,13 +978,14 @@ func TestTencentStatementPush(t *testing.T) {
 	}
 	assert.Equal(t, want, got)
 	assert.Equal(t, map[string]total{
-		"azure-claude": {1, "2.00 USD", 12.68},
-		"azure-openai": {3, "9.00 USD", 43.84},
-		"ConfluxCC":    {1, "49.00 RMB", 22.71},
-		"anthropic":    {2, "77.00 RMB", 77},
-		"zhipu":        {2, "130.00 RMB", 97.5},
+		"ConfluxCC": {1, "49.00 RMB", 22.71},
+		"anthropic": {2, "77.00 RMB", 77},
+		"zhipu":     {3, "170.00 RMB", 127.5},
 	}, got)
-	assert.Contains(t, headline, "开票金额合计 **¥253.73**")
+	assert.Contains(t, headline, "开票金额合计 **¥227.21**")
+	assert.Contains(t, headline, "CCMax 除数 7.2")
+	cardJSON, _ := json.Marshal(card)
+	assert.NotContains(t, strings.ToLower(string(cardJSON)), "proxy")
 	assert.Equal(t, "https://rs.example/api/tencent/statements/2026-10/export", button)
 
 	lark.fail = true
@@ -1114,8 +1053,6 @@ func TestTencentPushSettingsInterop(t *testing.T) {
 	registerTencentRoutes(api)
 	api.GET("/ccmax/report/settings", handleCCMaxReportSettingsGet)
 	api.PUT("/ccmax/report/settings", handleCCMaxReportSettingsSet)
-	api.GET("/proxy-report/settings", handleProxyReportSettingsGet)
-	api.PUT("/proxy-report/settings", handleProxyReportSettingsSet)
 	api.GET("/ops-notify/config", handleOpsNotifyConfigGet)
 	api.POST("/ops-notify/config", handleOpsNotifyConfigSet)
 	api.GET("/supplier-account/settings", handleSupplierSettingsGet)
@@ -1138,13 +1075,12 @@ func TestTencentPushSettingsInterop(t *testing.T) {
 	require.Equal(t, http.StatusOK, code, got)
 	assert.Equal(t, map[string]any{"webhook": "https://lark.example/stmt", "enabled": false, "day": 5.0, "hour": 9.0, "base_url": "https://rs.example"}, got["statement"])
 	assert.Equal(t, map[string]any{"webhook_set": true, "webhook_last4": "uota"}, got["supplier_quota"])
+	assert.NotContains(t, got, "proxy_report", "New API Proxy is retired from 腾讯一站")
+	assert.Empty(t, supplierConfigGet(cfgProxyReportWebhook), "the proxy report is not written from here")
 
 	_, ccmax := call(http.MethodGet, "/api/ccmax/report/settings", "")
 	assert.Equal(t, "https://lark.example/ccmax", ccmax["webhook"])
 	assert.Equal(t, "9,21", ccmax["hours"])
-	_, proxy := call(http.MethodGet, "/api/proxy-report/settings", "")
-	assert.Equal(t, "https://lark.example/proxy", proxy["webhook"])
-	assert.Equal(t, "8", proxy["hours"])
 	_, ops := call(http.MethodGet, "/api/ops-notify/config", "")
 	assert.Equal(t, true, ops["daily_spend"])
 	assert.Equal(t, 7.0, ops["daily_spend_hour"])
@@ -1156,53 +1092,22 @@ func TestTencentPushSettingsInterop(t *testing.T) {
 	// Changes made on the owning pages show up here.
 	code, _ = call(http.MethodPut, "/api/ccmax/report/settings", `{"hours":"10"}`)
 	require.Equal(t, http.StatusOK, code)
-	code, _ = call(http.MethodPut, "/api/proxy-report/settings", `{"webhook":""}`)
-	require.Equal(t, http.StatusOK, code)
 	code, _ = call(http.MethodPost, "/api/ops-notify/config", `{"daily_spend_hour":11}`)
 	require.Equal(t, http.StatusOK, code)
 	_, got = call(http.MethodGet, "/api/tencent/push-settings", "")
 	assert.Equal(t, map[string]any{"webhook": "https://lark.example/ccmax", "hours": "10"}, got["ccmax_report"])
-	assert.Equal(t, map[string]any{"webhook": "", "hours": "8"}, got["proxy_report"])
 	assert.Equal(t, 11.0, got["ops_daily_spend"].(map[string]any)["daily_spend_hour"])
 
 	// One invalid field rejects the request before anything is written.
 	for _, bad := range []string{
 		`{"statement": {"webhook": "https://lark.example/new", "day": 29}}`,
 		`{"statement": {"webhook": "https://lark.example/new"}, "ccmax_report": {"webhook": "http://insecure.example"}}`,
-		`{"statement": {"webhook": "https://lark.example/new"}, "proxy_report": {"hours": "25"}}`,
+		`{"statement": {"webhook": "https://lark.example/new"}, "ccmax_report": {"hours": "25"}}`,
 	} {
 		code, _ := call(http.MethodPut, "/api/tencent/push-settings", bad)
 		assert.Equal(t, http.StatusBadRequest, code, bad)
 	}
 	assert.Equal(t, "https://lark.example/stmt", loadTencentPushSchedule().Webhook)
-}
-
-// The proxy upstream is picked among the remote profiles; a seller-mode
-// profile has no log API and is refused.
-func TestTencentProxyProfileSetting(t *testing.T) {
-	tencentTestDB(t)
-	_, err := db.Exec(`INSERT INTO remote_newapi_profile (id, name, host, api_mode) VALUES (6, 'ttttt', 'http://a', 'admin'), (9, 's', 'http://b', 'seller')`)
-	require.NoError(t, err)
-	r := tencentTestRouter()
-	put := func(body string) (int, map[string]any) {
-		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPut, "/api/tencent/settings", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		r.ServeHTTP(w, req)
-		var out map[string]any
-		_ = json.Unmarshal(w.Body.Bytes(), &out)
-		return w.Code, out
-	}
-	code, got := put(`{"proxy_profile_id":6}`)
-	require.Equal(t, http.StatusOK, code, got)
-	assert.Equal(t, 6.0, got["proxy_profile_id"])
-	for body, want := range map[string]int{`{"proxy_profile_id":9}`: http.StatusBadRequest, `{"proxy_profile_id":99}`: http.StatusBadRequest} {
-		code, _ := put(body)
-		assert.Equal(t, want, code, body)
-	}
-	code, got = put(`{"proxy_profile_id":0}`)
-	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, 0.0, got["proxy_profile_id"])
 }
 
 // tencentFakeSources replaces the live source read for a test with one that
@@ -1259,7 +1164,8 @@ func TestTencentSourceCachePreview(t *testing.T) {
 	for _, k := range []string{"lines", "summary", "total_invoice_rmb", "config"} {
 		assert.Equal(t, live[k], cached[k], k)
 	}
-	assert.Equal(t, 97.5*0.5/0.75, cached["summary"].([]any)[4].(map[string]any)["invoice_rmb"], "zhipu at the new discount")
+	zhipu := cached["summary"].([]any)[2].(map[string]any)
+	assert.Equal(t, []any{"zhipu", 85.0}, []any{zhipu["vendor"], zhipu["invoice_rmb"]}, "zhipu at the new discount")
 }
 
 // A month without a cache starts one background computation, however often
@@ -1302,6 +1208,29 @@ func TestTencentSourceCacheBackground(t *testing.T) {
 		cache, err := tencentLoadSourceCache(time.Date(2026, 10, 1, 0, 0, 0, 0, billingExportZone))
 		return err == nil && calls.Load() == 2 && !cache.computing(time.Now())
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// A cache computed with the earlier source set (with New API Proxy) reads as
+// never computed: the preview shows none of its rows and recomputes it.
+func TestTencentSourceCacheOldVersion(t *testing.T) {
+	tencentSeedOctober(t)
+	_, err := db.Exec(`INSERT INTO rs_tencent_source_cache (month, rows, computed_at, version) VALUES ('2026-10', $1, 1700000000, 1)`,
+		`[{"Platform":"proxy","Vendor":"azure-openai","Model":"gpt-5","Channel":3001,"Cost":10}]`)
+	require.NoError(t, err)
+	calls := tencentFakeSources(t, []tencentSourceRow{
+		{Platform: tencentPlatformSupplier2, Vendor: "zhipu", Model: "glm-5.3", Account: "5001", Cost: 100},
+	}, nil)
+	r := tencentTestRouter()
+	code, body := tencentDo(t, r, http.MethodGet, "/api/tencent/statement?month=2026-10")
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Empty(t, body["lines"])
+	require.Eventually(t, func() bool {
+		_, body := tencentDo(t, r, http.MethodGet, "/api/tencent/statement?month=2026-10")
+		return body["computing"] == false && len(body["lines"].([]any)) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	assert.Equal(t, int32(1), calls.Load())
+	_, body = tencentDo(t, r, http.MethodGet, "/api/tencent/statement?month=2026-10")
+	assert.Equal(t, "账号 2", body["lines"].([]any)[0].(map[string]any)["source"])
 }
 
 // The daily refresh runs once a day from its time on: last month and this
