@@ -218,12 +218,14 @@ func tencentStatementWorkbook(lines []tencentLine, meta tencentStatementMeta) (*
 
 	summary := tencentSummarize(lines, cfg)
 	// 汇总表 layout: vendors from row 2, the total, a blank row, then the
-	// parameter block: BOC rate, CCMax divisor, then each vendor's discount
-	// (the first two beside the D notes, the rest two to a row, in A/B and
-	// D/E like the template's zhipu).
+	// parameter block: BOC rate, CCMax divisor, then the discount of each
+	// vendor on the statement, in config order (the first two beside the D
+	// notes, the rest two to a row, in A/B and D/E like the template's zhipu).
 	totalRow := len(summary) + 2
 	rateRow, divRow := totalRow+2, totalRow+3
-	vendors := slices.Clone(cfg.Vendors)
+	vendors := slices.DeleteFunc(slices.Clone(cfg.Vendors), func(v tencentVendorConfig) bool {
+		return !slices.ContainsFunc(summary, func(s tencentSummaryRow) bool { return s.Vendor == v.Vendor })
+	})
 	for _, s := range summary {
 		if !slices.ContainsFunc(vendors, func(v tencentVendorConfig) bool { return v.Vendor == s.Vendor }) {
 			vendors = append(vendors, cfg.vendor(s.Vendor, tencentPlatformOfPricing(s.Pricing)))
@@ -439,10 +441,11 @@ func tencentStatementWorkbook(lines []tencentLine, meta tencentStatementMeta) (*
 // tencentPlatformOfPricing is the platform whose default pricing is the given
 // one, for vendors the config does not name.
 func tencentPlatformOfPricing(pricing string) string {
-	for p, pr := range tencentPlatformPricing {
-		if pr == pricing {
-			return p
-		}
+	switch pricing {
+	case tencentPricingUSD:
+		return tencentPlatformProxy
+	case tencentPricingCCMax:
+		return tencentPlatformCCMax
 	}
 	return tencentPlatformThirdParty
 }

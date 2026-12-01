@@ -5,13 +5,16 @@ package main
 // 「长河理想公司10月对账单」: 「API账单」 (columns A–M) and 「汇总表」. Rows come
 // from three sources:
 //
-//   - proxy: each proxy_channel_ownership channel's consume logs of the month
-//     on newapi-proxy's upstream New API (/api/log/stat), per model, USD; one
-//     row per vendor × model (azure-openai / azure-claude), E lists channels.
 //   - ccmax: rs_ccmax_daily_bill of every CC Max account, RMB; one row
 //     (vendor ConfluxCC, E 全部CCMax账户) listing the models in D.
-//   - third_party (账号上号 / 老台子): the portal WEB bill/query of the month
-//     for every non-claude roster account, RMB; one row per account × model.
+//   - third_party (账号 1, 账号上号): the portal WEB bill/query of the month
+//     through supplierWeb for every non-claude roster account, RMB; one row
+//     per account × model.
+//   - supplier2 (账号 2): the same bill through the second portal login
+//     (supplier2Web, supplier_account_secondary.go), priced like 账号 1.
+//
+// New API Proxy (platform proxy) was retired in 2026-12; only snapshots
+// generated before then carry its rows.
 //
 // Each vendor (column C) has a pricing method, discount, tax text and note in
 // the month's config (rs_tencent_month_config, inherited from the latest
@@ -26,7 +29,6 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -35,12 +37,10 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -48,8 +48,10 @@ import (
 
 const (
 	tencentPlatformThirdParty = "third_party"
+	tencentPlatformSupplier2  = "supplier2"
 	tencentPlatformCCMax      = "ccmax"
-	tencentPlatformProxy      = "proxy"
+	// tencentPlatformProxy is retired; it only names old snapshot lines.
+	tencentPlatformProxy = "proxy"
 
 	tencentPricingUSD   = "usd"
 	tencentPricingCCMax = "ccmax"
@@ -64,37 +66,21 @@ const (
 	tencentPortalBillDays = 90
 	// tencentBOCRateURL is where the BOC USD selling rate (K) is looked up.
 	tencentBOCRateURL = "https://www.kylc.com/huilv/d-boc-usd.html"
-
-	// cfgTencentProxyProfileID picks the remote_newapi_profile that is
-	// newapi-proxy's upstream New API; proxy rows are queried through it.
-	cfgTencentProxyProfileID = "tencent_proxy_profile_id"
-	// tencentProxyConcurrency bounds parallel upstream channel queries; the
-	// dev upstream answers 429 to 8 at a time.
-	tencentProxyConcurrency = 2
-
-	// tencentProxyQuotaPerUSD is newapi's default quota unit (500,000 quota
-	// = 1 USD), used when the upstream /api/status does not say.
-	tencentProxyQuotaPerUSD = 500000
 )
 
 // tencentNow is the clock that bounds the portal bill query (today, and the
 // portal's retention); tests pin it.
 var tencentNow = time.Now
 
-// tencentProxyRetryWait is the first back-off after an upstream 429; tests
-// shorten it.
-var tencentProxyRetryWait = 2 * time.Second
+// tencentPlatforms is also the row order: CC Max, 账号 1, 账号 2.
+var tencentPlatforms = []string{tencentPlatformCCMax, tencentPlatformThirdParty, tencentPlatformSupplier2}
 
-// tencentPlatforms is also the row order: proxy, CC Max, then 3P, as in the
-// template.
-var tencentPlatforms = []string{tencentPlatformProxy, tencentPlatformCCMax, tencentPlatformThirdParty}
-
-// tencentSourcePrefix names each platform's source for the summary notes and
-// the stored lines.
+// tencentSourcePrefix names each platform's source on the lines and in the
+// warnings.
 var tencentSourcePrefix = map[string]string{
-	tencentPlatformThirdParty: "third_party",
+	tencentPlatformThirdParty: "账号 1",
+	tencentPlatformSupplier2:  "账号 2",
 	tencentPlatformCCMax:      "ccmax",
-	tencentPlatformProxy:      "newapi proxy",
 }
 
 // tencentStatementHeaders and tencentSummaryHeaders are the template's header
@@ -209,6 +195,9 @@ var tencentSchemaStatements = []string{
 		error               TEXT   NOT NULL DEFAULT '',
 		updated_at          BIGINT NOT NULL DEFAULT 0
 	)`,
+	// The source set the rows were computed with (tencentSourceCacheVersion);
+	// rows of an older set read as never computed.
+	`ALTER TABLE rs_tencent_source_cache ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 0`,
 }
 
 // tencentConfigSeedMonth is the first settled month; its config (the October
@@ -252,7 +241,8 @@ type tencentMonthConfig struct {
 
 func tencentFloatPtr(v float64) *float64 { return &v }
 
-// tencentDefaultMonthConfig is the October 2026 statement's parameters.
+// tencentDefaultMonthConfig is the October 2026 statement's parameters; its
+// Azure vendors priced the since retired New API Proxy rows.
 func tencentDefaultMonthConfig() tencentMonthConfig {
 	proxyNote := "newapi proxy；原金额USD，已应用约定折扣"
 	return tencentMonthConfig{
@@ -279,11 +269,13 @@ var tencentPricingDefaults = map[string]struct{ tax, note string }{
 	tencentPricingRMB:   {"不另加税费", "人民币原价×折扣，不另加税费、不换汇"},
 }
 
-// tencentPlatformPricing is the pricing of a vendor missing from the config.
+// tencentPlatformPricing is the pricing of a vendor missing from the config
+// (proxy for old snapshots).
 var tencentPlatformPricing = map[string]string{
 	tencentPlatformProxy:      tencentPricingUSD,
 	tencentPlatformCCMax:      tencentPricingCCMax,
 	tencentPlatformThirdParty: tencentPricingRMB,
+	tencentPlatformSupplier2:  tencentPricingRMB,
 }
 
 // vendor returns the config of a vendor, filled with defaults for one the
@@ -356,16 +348,14 @@ func loadTencentMonthConfig(month time.Time) (cfg tencentMonthConfig, from, inhe
 	return cfg, "inherit", inherited, nil
 }
 
-// tencentSourceRow is one platform's month cost of one vendor and model
-// (3P: of one account; proxy: of one channel), in the source's currency:
-// USD for proxy, RMB otherwise.
+// tencentSourceRow is one platform's month cost of one vendor and model (账号
+// 1 / 2: of one account), in RMB.
 type tencentSourceRow struct {
 	Platform string
 	Vendor   string // C
 	Model    string // D
-	Account  string // E (3P)
-	Key      string // F (3P)
-	Channel  int64  // proxy
+	Account  string // E (账号 1 / 2)
+	Key      string // F (账号 1 / 2)
 	Cost     float64
 }
 
@@ -434,37 +424,28 @@ func tencentMonthRange(month string) (time.Time, time.Time, error) {
 // tencentBillName is column M: the original bill the row comes from.
 func tencentBillName(company string, month time.Time, platform, vendor string) string {
 	prefix := fmt.Sprintf("%s公司%d月对账单_", company, int(month.Month()))
-	switch platform {
-	case tencentPlatformProxy:
-		return prefix + "newapi-proxy后台账单.zip"
-	case tencentPlatformCCMax:
+	if platform == tencentPlatformCCMax {
 		return prefix + "CCMax官方日明细.csv"
 	}
 	return prefix + vendor + "原始账单.xlsx"
 }
 
-// buildTencentStatement groups the source rows into 「API账单」 rows (proxy
-// vendor × model, one CC Max row, 3P account × model), prices them with the
-// month's config and returns them with the 「汇总表」 rows. Warnings name
-// vendors without an agreed discount (priced at 100% until set).
+// buildTencentStatement groups the source rows into 「API账单」 rows (one CC
+// Max row, 账号 1 / 账号 2 account × model), prices them with the month's
+// config and returns them with the 「汇总表」 rows. Warnings name vendors
+// without an agreed discount (priced at 100% until set).
 func buildTencentStatement(rows []tencentSourceRow, cfg tencentMonthConfig, month time.Time) ([]tencentLine, []tencentSummaryRow, []string) {
 	type group struct {
 		platform, vendor, account, key string
 		models                         []string
-		channels                       []int64
 		cost                           float64
 	}
 	groups := map[string]*group{}
 	for _, r := range rows {
-		var k string
-		switch r.Platform {
-		case tencentPlatformProxy:
-			k = r.Platform + "|" + r.Vendor + "|" + r.Model
-		case tencentPlatformCCMax:
+		k := r.Platform + "|" + r.Vendor + "|" + r.Account + "|" + r.Model
+		if r.Platform == tencentPlatformCCMax {
 			r.Vendor = tencentCCMaxVendor
 			k = r.Platform
-		default:
-			k = r.Platform + "|" + r.Vendor + "|" + r.Account + "|" + r.Model
 		}
 		g, ok := groups[k]
 		if !ok {
@@ -474,9 +455,6 @@ func buildTencentStatement(rows []tencentSourceRow, cfg tencentMonthConfig, mont
 		g.cost += r.Cost
 		if r.Model != "" && !slices.Contains(g.models, r.Model) {
 			g.models = append(g.models, r.Model)
-		}
-		if r.Channel > 0 && !slices.Contains(g.channels, r.Channel) {
-			g.channels = append(g.channels, r.Channel)
 		}
 	}
 
@@ -494,15 +472,7 @@ func buildTencentStatement(rows []tencentSourceRow, cfg tencentMonthConfig, mont
 		}
 		slices.Sort(g.models)
 		account := g.account
-		switch g.platform {
-		case tencentPlatformProxy:
-			slices.Sort(g.channels)
-			ids := make([]string, len(g.channels))
-			for i, id := range g.channels {
-				ids[i] = strconv.FormatInt(id, 10)
-			}
-			account = "渠道 " + strings.Join(ids, ", ")
-		case tencentPlatformCCMax:
+		if g.platform == tencentPlatformCCMax {
 			account = "全部CCMax账户"
 		}
 		j := g.cost * discount
@@ -534,10 +504,11 @@ func buildTencentStatement(rows []tencentSourceRow, cfg tencentMonthConfig, mont
 			Source:     tencentSourcePrefix[g.platform],
 		})
 	}
-	// Platform, vendor, then (3P) account and model, as the template orders.
+	// Platform, vendor, then (账号 1 / 2) account and model, as the template
+	// orders.
 	slices.SortFunc(lines, func(a, b tencentLine) int {
 		byAccount := 0
-		if a.Platform == tencentPlatformThirdParty && b.Platform == tencentPlatformThirdParty {
+		if a.Platform != tencentPlatformCCMax && a.Platform == b.Platform {
 			byAccount = cmp.Or(cmp.Compare(len(a.AccountID), len(b.AccountID)), cmp.Compare(a.AccountID, b.AccountID))
 		}
 		return cmp.Or(
@@ -599,45 +570,39 @@ func tencentMaskKey(apiKey string) string {
 // loadTencentSources reads every platform's cost in the Beijing month
 // [start, end). Warnings name cost that could not be billed or may be partial.
 func loadTencentSources(start, end time.Time) ([]tencentSourceRow, int64, []string, error) {
-	out, warnings, err := loadTencentThirdPartyRows(start, end, tencentNow())
+	now := tencentNow()
+	out, warnings, err := loadTencentPortalRows(tencentPlatformThirdParty, supplierWeb, start, end, now)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("third_party bill: %w", err)
+		return nil, 0, nil, fmt.Errorf("账号 1 bill: %w", err)
 	}
+	rows2, warnings2, err := loadTencentPortalRows(tencentPlatformSupplier2, supplier2Web, start, end, now)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("账号 2 bill: %w", err)
+	}
+	out = append(out, rows2...)
+	warnings = append(warnings, warnings2...)
 	ccmaxRows, firstAccount, err := loadTencentCCMaxRows(start, end)
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("ccmax bill: %w", err)
 	}
-	out = append(out, ccmaxRows...)
-
-	// proxy: the owned channels' consume logs on the upstream New API.
-	var hasOwnership bool
-	if err := db.QueryRow(`SELECT to_regclass('proxy_channel_ownership') IS NOT NULL`).Scan(&hasOwnership); err != nil {
-		return nil, 0, nil, err
-	}
-	profileID, _ := strconv.ParseInt(supplierConfigGet(cfgTencentProxyProfileID), 10, 64)
-	switch {
-	case profileID <= 0:
-		warnings = append(warnings, "proxy: 未选择上游 New API 实例，New API Proxy 未出账")
-	case !hasOwnership:
-		warnings = append(warnings, "proxy: 数据库中没有 proxy_channel_ownership 表，New API Proxy 未出账")
-	default:
-		proxyRows, proxyWarnings, err := loadTencentProxyRows(profileID, start, end, tencentNow())
-		if err != nil {
-			return nil, 0, nil, fmt.Errorf("proxy usage: %w", err)
-		}
-		out = append(out, proxyRows...)
-		warnings = append(warnings, proxyWarnings...)
-	}
-	return out, firstAccount, warnings, nil
+	return append(out, ccmaxRows...), firstAccount, warnings, nil
 }
 
-// loadTencentThirdPartyRows bills every non-claude account on the 账号上号
-// portal roster with the portal's own bill of the month (WEB bill/query, RMB),
-// per account and model, up to today; the portal only keeps
-// tencentPortalBillDays of bills.
-func loadTencentThirdPartyRows(start, end, now time.Time) ([]tencentSourceRow, []string, error) {
-	if !supplierWeb.configured() {
-		return nil, []string{"third_party: 号池门户 WEB 登录未配置（SUPPLIER_ACCOUNT_*），账号上号未出账"}, nil
+// tencentPortalNotConfigured is the warning of a portal login that is not
+// set up; its platform is then not billed.
+var tencentPortalNotConfigured = map[string]string{
+	tencentPlatformThirdParty: "账号 1：号池门户 WEB 登录未配置（SUPPLIER_ACCOUNT_*），账号 1 未出账",
+	tencentPlatformSupplier2:  "账号 2：门户 WEB 登录未配置（账号上号 → 账号 2 设置用户名和密码），账号 2 未出账",
+}
+
+// loadTencentPortalRows bills every non-claude account on a portal login's
+// roster (账号 1: supplierWeb, 账号 2: supplier2Web; claude accounts are CC
+// Max's) with the portal's own bill of the month (WEB bill/query, RMB), per
+// account and model, up to today; the portal only keeps tencentPortalBillDays
+// of bills.
+func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now time.Time) ([]tencentSourceRow, []string, error) {
+	if !s.configured() {
+		return nil, []string{tencentPortalNotConfigured[platform]}, nil
 	}
 	now = now.In(supplierPortalLoc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, supplierPortalLoc)
@@ -650,10 +615,11 @@ func loadTencentThirdPartyRows(start, end, now time.Time) ([]tencentSourceRow, [
 	}
 	warnings := []string{}
 	if earliest := today.AddDate(0, 0, -tencentPortalBillDays); from.Before(earliest) {
-		warnings = append(warnings, fmt.Sprintf("third_party: 门户只保留近 %d 天账单，%s 之前的日期没有数据", tencentPortalBillDays, earliest.Format("2006-01-02")))
+		warnings = append(warnings, fmt.Sprintf("%s：门户只保留近 %d 天账单，%s 之前的日期没有数据",
+			tencentSourcePrefix[platform], tencentPortalBillDays, earliest.Format("2006-01-02")))
 	}
 
-	roster, err := fetchSupplierPortalAccounts()
+	roster, err := fetchPortalAccounts(s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -671,7 +637,7 @@ func loadTencentThirdPartyRows(start, end, now time.Time) ([]tencentSourceRow, [
 	if len(ids) == 0 {
 		return nil, warnings, nil
 	}
-	bill, err := portalBillQuery(supplierWeb, ids, from, to)
+	bill, err := portalBillQuery(s, ids, from, to)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -703,7 +669,7 @@ func loadTencentThirdPartyRows(start, end, now time.Time) ([]tencentSourceRow, [
 		}
 		a := accounts[k.id]
 		out = append(out, tencentSourceRow{
-			Platform: tencentPlatformThirdParty,
+			Platform: platform,
 			Vendor:   strings.ToLower(strings.TrimSpace(a.Provider)),
 			Model:    k.model,
 			Account:  strconv.FormatInt(k.id, 10),
@@ -760,177 +726,6 @@ func loadTencentCCMaxRows(start, end time.Time) ([]tencentSourceRow, int64, erro
 		out = append(out, tencentSourceRow{Platform: tencentPlatformCCMax, Vendor: tencentCCMaxVendor, Model: tencentCCMaxFallbackModel, Cost: float64(rest) / 1e6})
 	}
 	return out, firstAccount.Int64, nil
-}
-
-// tencentProxyVendor names column C of a proxy model from its newapi channel
-// type, telling Claude models on Azure / Vertex from the others.
-func tencentProxyVendor(channelType int, model string) string {
-	claude := strings.Contains(strings.ToLower(model), "claude")
-	switch channelType {
-	case 1:
-		return "openai"
-	case 3:
-		if claude {
-			return "azure-claude"
-		}
-		return "azure-openai"
-	case 14:
-		return "anthropic"
-	case 24:
-		return "gemini"
-	case 16, 26:
-		return "zhipu"
-	case 33:
-		return "aws-claude"
-	case 41:
-		if claude {
-			return "vertex-claude"
-		}
-		return "vertex-gemini"
-	}
-	return fmt.Sprintf("newapi-type-%d", channelType)
-}
-
-// loadTencentProxyRows bills each channel in proxy_channel_ownership with its
-// consume logs of the Beijing month (/api/log/stat type=2, up to now) on the
-// remote profile of newapi-proxy's upstream, per model of the channel
-// (/api/channel/:id), quota ÷ the upstream's quota_per_unit = USD. Requests go
-// through remoteDoJSON, so the profile's token, user and proxy apply. A
-// channel whose request fails is left out with a warning; quota not matched
-// to a listed model is billed as 其它模型 with a warning.
-func loadTencentProxyRows(profileID int64, start, end, now time.Time) ([]tencentSourceRow, []string, error) {
-	host, userID, token, err := loadRemoteProfileByID(profileID)
-	if err != nil {
-		return nil, []string{fmt.Sprintf("proxy: 远端实例 #%d 不可用（%v），New API Proxy 未出账", profileID, err)}, nil
-	}
-	rows, err := db.Query(`SELECT remote_channel_id FROM proxy_channel_ownership ORDER BY 1`)
-	if err != nil {
-		return nil, nil, err
-	}
-	channels := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		channels = append(channels, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	if len(channels) == 0 {
-		return nil, nil, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	var status struct {
-		Data struct {
-			QuotaPerUnit float64 `json:"quota_per_unit"`
-		} `json:"data"`
-	}
-	quotaPerUnit := float64(tencentProxyQuotaPerUSD)
-	if raw, err := remoteDoRaw(ctx, http.MethodGet, host, "/api/status", token, userID, nil, nil); err == nil &&
-		json.Unmarshal(raw, &status) == nil && status.Data.QuotaPerUnit > 0 {
-		quotaPerUnit = status.Data.QuotaPerUnit
-	}
-	from, to := start.Unix(), min(end.Unix(), now.Unix())
-
-	// stat is the channel's (and model's, when given) quota of the month,
-	// backing off and retrying when the upstream rate-limits.
-	stat := func(channel int64, model string) (int64, error) {
-		q := url.Values{"type": {"2"}, "channel": {strconv.FormatInt(channel, 10)},
-			"start_timestamp": {strconv.FormatInt(from, 10)}, "end_timestamp": {strconv.FormatInt(to, 10)}}
-		if model != "" {
-			q.Set("model_name", model)
-		}
-		raw, err := remoteDoJSON(ctx, http.MethodGet, host, "/api/log/stat", token, userID, q, nil)
-		for wait := tencentProxyRetryWait; isRemoteRateLimited(err) && wait <= 8*tencentProxyRetryWait; wait *= 2 {
-			select {
-			case <-ctx.Done():
-			case <-time.After(wait):
-			}
-			raw, err = remoteDoJSON(ctx, http.MethodGet, host, "/api/log/stat", token, userID, q, nil)
-		}
-		if err != nil {
-			return 0, err
-		}
-		var s struct {
-			Quota int64 `json:"quota"`
-		}
-		err = json.Unmarshal(raw, &s)
-		return s.Quota, err
-	}
-
-	type result struct {
-		rows      []tencentSourceRow
-		unmatched float64
-		err       error
-	}
-	results := make([]result, len(channels))
-	sem := make(chan struct{}, tencentProxyConcurrency)
-	var wg sync.WaitGroup
-	for i, channel := range channels {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			total, err := stat(channel, "")
-			if err != nil || total <= 0 {
-				results[i] = result{err: err}
-				return
-			}
-			var ch struct {
-				Type   int    `json:"type"`
-				Models string `json:"models"`
-			}
-			// A channel deleted upstream keeps its logs; bill it as 其它模型.
-			if raw, err := remoteDoJSON(ctx, http.MethodGet, host, fmt.Sprintf("/api/channel/%d", channel), token, userID, nil, nil); err == nil {
-				_ = json.Unmarshal(raw, &ch)
-			}
-			res := result{}
-			matched := int64(0)
-			for m := range strings.SplitSeq(ch.Models, ",") {
-				if m = strings.TrimSpace(m); m == "" {
-					continue
-				}
-				quota, err := stat(channel, m)
-				if err != nil {
-					results[i] = result{err: err}
-					return
-				}
-				if quota > 0 {
-					matched += quota
-					res.rows = append(res.rows, tencentSourceRow{Platform: tencentPlatformProxy, Vendor: tencentProxyVendor(ch.Type, m),
-						Model: m, Channel: channel, Cost: float64(quota) / quotaPerUnit})
-				}
-			}
-			if rest := total - matched; rest > 0 {
-				res.unmatched = float64(rest) / quotaPerUnit
-				res.rows = append(res.rows, tencentSourceRow{Platform: tencentPlatformProxy, Vendor: tencentProxyVendor(ch.Type, ""),
-					Model: "其它模型", Channel: channel, Cost: res.unmatched})
-			}
-			results[i] = res
-		}()
-	}
-	wg.Wait()
-
-	out := []tencentSourceRow{}
-	warnings := []string{}
-	for i, res := range results {
-		if res.err != nil {
-			warnings = append(warnings, fmt.Sprintf("proxy: 渠道 #%d 取数失败（%v），未出账", channels[i], res.err))
-			continue
-		}
-		if res.unmatched > 0 {
-			warnings = append(warnings, fmt.Sprintf("proxy: 渠道 #%d 有 %.2f USD 不属于渠道当前模型列表，记为「其它模型」", channels[i], res.unmatched))
-		}
-		out = append(out, res.rows...)
-	}
-	return out, warnings, nil
 }
 
 func tencentCallerID(c *gin.Context) int64 {
@@ -1118,51 +913,16 @@ func handleTencentConfigSet(c *gin.Context) {
 
 // ---- Settings ----
 
+// handleTencentSettingsGet reports the sources' state and the system rates
+// the 腾讯一站 pages show.
 func handleTencentSettingsGet(c *gin.Context) {
-	profileID, _ := strconv.ParseInt(supplierConfigGet(cfgTencentProxyProfileID), 10, 64)
 	upload, _ := strconv.ParseFloat(supplierAccountDiscount(), 64)
 	c.JSON(http.StatusOK, gin.H{
-		"proxy_profile_id":    profileID,
-		"system_fx_rate":      supplierFxRate(),
-		"upload_discount_pct": upload,
+		"supplier1_configured": supplierWeb.configured(),
+		"supplier2_configured": supplier2Web.configured(),
+		"system_fx_rate":       supplierFxRate(),
+		"upload_discount_pct":  upload,
 	})
-}
-
-// handleTencentSettingsSet picks the remote profile that is newapi-proxy's
-// upstream New API (0 = none, proxy usage is not billed). The profile must
-// use the admin API: the seller API has no /api/log.
-func handleTencentSettingsSet(c *gin.Context) {
-	var body struct {
-		ProxyProfileID *int64 `json:"proxy_profile_id"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
-		return
-	}
-	if body.ProxyProfileID != nil {
-		id := max(*body.ProxyProfileID, 0)
-		if id > 0 {
-			var apiMode string
-			err := db.QueryRow(`SELECT api_mode FROM remote_newapi_profile WHERE id = $1`, id).Scan(&apiMode)
-			if errors.Is(err, sql.ErrNoRows) {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "remote profile not found"})
-				return
-			}
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			if apiMode == remoteAPIModeSeller {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "该实例是 seller 模式，没有日志接口，不能用于 proxy 出账"})
-				return
-			}
-		}
-		if err := supplierConfigSet(cfgTencentProxyProfileID, strconv.FormatInt(id, 10)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-	}
-	handleTencentSettingsGet(c)
 }
 
 // registerTencentRoutes mounts /tencent/* on the authenticated api group,
@@ -1176,7 +936,6 @@ func registerTencentRoutes(api *gin.RouterGroup) {
 	g.GET("/config", handleTencentConfigGet)
 	g.PUT("/config", handleTencentConfigSet)
 	g.GET("/settings", handleTencentSettingsGet)
-	g.PUT("/settings", handleTencentSettingsSet)
 	g.POST("/statement-push", handleTencentStatementPush)
 	g.GET("/push-logs", handleTencentPushLogs)
 	g.GET("/push-settings", handleTencentPushSettingsGet)

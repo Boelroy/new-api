@@ -5,8 +5,9 @@ package main
 // to the xlsx export, pushed by hand or automatically for last month on a
 // fixed day and hour (Beijing time). Every attempt lands in
 // rs_tencent_push_log. /push-settings reads and writes the existing push
-// settings (quota alerts, CC Max report, proxy report, ops daily spend) in the
-// same report_config keys their own pages use, so both stay in step.
+// settings (quota alerts, CC Max report, ops daily spend) in the same
+// report_config keys their own pages use, so both stay in step. The New API
+// Proxy report is retired from 腾讯一站 and stays on its own page.
 
 import (
 	"database/sql"
@@ -318,7 +319,6 @@ func handleTencentPushSettingsGet(c *gin.Context) {
 		"statement_last_month": supplierConfigGet(cfgTencentPushMonth),
 		"supplier_quota":       gin.H{"webhook_set": quotaWebhook != "", "webhook_last4": quotaLast4},
 		"ccmax_report":         gin.H{"webhook": supplierConfigGet(cfgCCMaxReportWebhook), "hours": ccmaxHours},
-		"proxy_report":         gin.H{"webhook": supplierConfigGet(cfgProxyReportWebhook), "hours": supplierConfigGet(cfgProxyReportHours)},
 		"ops_daily_spend": gin.H{"enabled": ops.Enabled, "webhook": ops.Webhook,
 			"daily_spend": ops.DailySpend, "daily_spend_hour": ops.DailySpendHour},
 	})
@@ -342,7 +342,6 @@ func handleTencentPushSettingsSet(c *gin.Context) {
 		} `json:"statement"`
 		SupplierQuotaWebhook *string                   `json:"supplier_quota_webhook"`
 		CCMaxReport          *tencentReportPushSetting `json:"ccmax_report"`
-		ProxyReport          *tencentReportPushSetting `json:"proxy_report"`
 		OpsDailySpend        *struct {
 			Enabled        *bool   `json:"enabled"`
 			Webhook        *string `json:"webhook"`
@@ -379,10 +378,6 @@ func handleTencentPushSettingsSet(c *gin.Context) {
 	if r := body.CCMaxReport; r != nil {
 		webhooks = append(webhooks, r.Webhook)
 		hours[cfgCCMaxReportHours] = r.Hours
-	}
-	if r := body.ProxyReport; r != nil {
-		webhooks = append(webhooks, r.Webhook)
-		hours[cfgProxyReportHours] = r.Hours
 	}
 	if o := body.OpsDailySpend; o != nil {
 		webhooks = append(webhooks, o.Webhook)
@@ -432,9 +427,6 @@ func handleTencentPushSettingsSet(c *gin.Context) {
 	}
 	if r := body.CCMaxReport; r != nil && r.Webhook != nil {
 		writes[cfgCCMaxReportWebhook] = strings.TrimSpace(*r.Webhook)
-	}
-	if r := body.ProxyReport; r != nil && r.Webhook != nil {
-		writes[cfgProxyReportWebhook] = strings.TrimSpace(*r.Webhook)
 	}
 	if o := body.OpsDailySpend; o != nil {
 		cfg := loadOpsNotifyConfig()

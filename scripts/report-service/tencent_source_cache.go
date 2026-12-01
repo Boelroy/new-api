@@ -1,8 +1,7 @@
 package main
 
-// 腾讯一站 · 月对账源数据缓存. Reading a month's sources live (portal bill,
-// CC Max bills, the upstream New API's logs channel by channel) takes about a
-// minute, so the preview reads rs_tencent_source_cache instead and prices it
+// 腾讯一站 · 月对账源数据缓存. Reading a month's sources live (the 账号 1 and
+// 账号 2 portal bills, CC Max bills) is slow, so the preview reads rs_tencent_source_cache instead and prices it
 // with the current config. The leader refreshes last month and this month
 // every day at tencent_source_cache_time (Beijing, default 04:00) and fills any
 // missing month once after startup; super admins can recompute a month by
@@ -38,6 +37,10 @@ const (
 	// the month; afterwards only once more if its cache predates the day, as
 	// the portal and CC Max bills of a month settle in its first days.
 	tencentSourceSettleDay = 6
+	// tencentSourceCacheVersion is the source set rows are computed with:
+	// 1 = proxy + CC Max + 3P, 2 = CC Max + 账号 1 + 账号 2. A cache of an
+	// older version reads as never computed, so it is recomputed.
+	tencentSourceCacheVersion = 2
 )
 
 // tencentSourceCache is a month's cached source data.
@@ -60,15 +63,19 @@ func (c tencentSourceCache) computing(now time.Time) bool {
 func tencentLoadSourceCache(month time.Time) (tencentSourceCache, error) {
 	var c tencentSourceCache
 	var rows, warnings string
+	var version int
 	err := db.QueryRow(`
-		SELECT rows, warnings, ccmax_first_account, computed_at, duration_ms, computing_since, error
+		SELECT rows, warnings, ccmax_first_account, computed_at, duration_ms, computing_since, error, version
 		  FROM rs_tencent_source_cache WHERE month = $1`, month.Format("2006-01")).
-		Scan(&rows, &warnings, &c.CCMaxFirstAccount, &c.ComputedAt, &c.DurationMS, &c.ComputingSince, &c.Error)
+		Scan(&rows, &warnings, &c.CCMaxFirstAccount, &c.ComputedAt, &c.DurationMS, &c.ComputingSince, &c.Error, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, nil
 	}
 	if err != nil {
 		return c, err
+	}
+	if version != tencentSourceCacheVersion {
+		return tencentSourceCache{ComputingSince: c.ComputingSince, Error: c.Error}, nil
 	}
 	if err := json.Unmarshal([]byte(rows), &c.Rows); err != nil {
 		return c, fmt.Errorf("source cache %s: %w", month.Format("2006-01"), err)
@@ -114,9 +121,9 @@ func tencentComputeSourceCache(month time.Time) error {
 	warningsJSON, _ := json.Marshal(warnings)
 	_, err = db.Exec(`
 		UPDATE rs_tencent_source_cache SET rows = $2, warnings = $3, ccmax_first_account = $4, computed_at = $5,
-		       duration_ms = $6, computing_since = 0, error = '', updated_at = $5
+		       duration_ms = $6, computing_since = 0, error = '', updated_at = $5, version = $7
 		 WHERE month = $1`,
-		key, string(rowsJSON), string(warningsJSON), firstAccount, now.Unix(), now.Sub(began).Milliseconds())
+		key, string(rowsJSON), string(warningsJSON), firstAccount, now.Unix(), now.Sub(began).Milliseconds(), tencentSourceCacheVersion)
 	if err == nil {
 		log.Printf("[tencent-cache] %s: %d source rows in %s", key, len(rows), now.Sub(began).Round(time.Millisecond))
 	}

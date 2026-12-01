@@ -970,7 +970,13 @@ type portalAccount struct {
 // fetchSupplierPortalAccounts returns the full 账号上号 roster the logged-in
 // supplier can see.
 func fetchSupplierPortalAccounts() ([]portalAccount, error) {
-	raws, err := fetchPortalAccountsRaw(supplierWeb, "")
+	return fetchPortalAccounts(supplierWeb)
+}
+
+// fetchPortalAccounts returns the full roster a portal login can see, keys
+// included (账号 1: supplierWeb, 账号 2: supplier2Web).
+func fetchPortalAccounts(s *portalWebSession) ([]portalAccount, error) {
+	raws, err := fetchPortalAccountsRaw(s, "")
 	if err != nil {
 		return nil, err
 	}

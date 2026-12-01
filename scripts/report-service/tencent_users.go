@@ -1,14 +1,15 @@
 package main
 
-// 腾讯一站 · 统一新建用户. One form creates the rs_auth_user login of any of
-// Tencent's three platforms; the platform role decides which existing gate
-// lets it in:
+// 腾讯一站 · 统一新建用户. One form creates the rs_auth_user login of a
+// Tencent platform; the platform role decides which existing gate lets it in:
 //
-//   - supplier_01 (role 4): /api/supplier-account (账号上号, requireRoleOrSupplier)
+//   - supplier_01 (role 4): /api/supplier-account (账号 1 / 账号上号,
+//     requireRoleOrSupplier)
 //   - supplier_ccmax (8) / ccmax_manager (9): /api/ccmax (requireRoleOrCCMaxRoles)
-//   - proxy (role 1): scripts/newapi-proxy logs in against rs_auth_user and
-//     only checks status + the bcrypt hash, never the role, so proxy users get
-//     the plain user tier, which opens nothing else beyond studio-scoped views.
+//
+// 账号 2 has no role of its own: its accounts are assigned to existing users
+// on the 账号 2 page (rs_supplier2_owner). New API Proxy is retired, so its
+// proxy role is refused.
 //
 // KHub (pd-maas, supplier_02 role 6) is not a Tencent platform: its users are
 // created on its own pages and are not counted as third_party here.
@@ -33,15 +34,13 @@ var tencentUserRoles = map[string]int{
 	"supplier_01":    minSupplierRole,
 	"supplier_ccmax": minSupplierCCMaxRole,
 	"ccmax_manager":  minCCMaxManagerRole,
-	"proxy":          minUserRole,
 }
 
 // tencentPlatformRoles lists the tiers whose users belong to a platform; a
-// user owning proxy channels belongs to proxy whatever their tier.
+// user owning accounts on a platform belongs to it whatever their tier.
 var tencentPlatformRoles = map[string][]int{
 	tencentPlatformThirdParty: {minSupplierRole},
 	tencentPlatformCCMax:      {minSupplierCCMaxRole, minCCMaxManagerRole},
-	tencentPlatformProxy:      {minUserRole},
 }
 
 const tencentStudioMaxLen = 64
@@ -62,7 +61,7 @@ func handleTencentUserCreate(c *gin.Context) {
 	role, ok := tencentUserRoles[body.Role]
 	switch {
 	case !ok:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "role 须为 supplier_01 / supplier_ccmax / ccmax_manager / proxy"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "role 须为 supplier_01 / supplier_ccmax / ccmax_manager（New API Proxy 已停用）"})
 		return
 	case !ccmaxValidUsername(username):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "用户名须为 3-32 位字母、数字、_ - ."})
@@ -171,36 +170,27 @@ type tencentUserItem struct {
 	CreatedAt        int64    `json:"created_at"`
 	SupplierAccounts int64    `json:"supplier_accounts"`
 	CCMaxAccounts    int64    `json:"ccmax_accounts"`
-	ProxyChannels    int64    `json:"proxy_channels"`
-	ManagerID        int64    `json:"manager_id"`
-	ManagerUsername  string   `json:"manager_username"`
-	Members          int64    `json:"members"`
+	// Supplier2Accounts counts the 账号 2 accounts assigned to the user.
+	Supplier2Accounts int64  `json:"supplier2_accounts"`
+	ManagerID         int64  `json:"manager_id"`
+	ManagerUsername   string `json:"manager_username"`
+	Members           int64  `json:"members"`
 }
 
 // handleTencentUserList lists users with their linked data on each platform,
-// optionally only those of one platform (?platform=third_party|ccmax|proxy).
+// optionally only those of one platform
+// (?platform=third_party|supplier2|ccmax).
 func handleTencentUserList(c *gin.Context) {
 	platform := c.Query("platform")
 	if platform != "" && !slices.Contains(tencentPlatforms, platform) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown platform"})
 		return
 	}
-	// proxy_channel_ownership belongs to newapi-proxy and only exists once it
-	// has run against this database.
-	var hasOwnership bool
-	if err := db.QueryRow(`SELECT to_regclass('proxy_channel_ownership') IS NOT NULL`).Scan(&hasOwnership); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	proxyCount := `0::bigint`
-	if hasOwnership {
-		proxyCount = `(SELECT COUNT(*) FROM proxy_channel_ownership o WHERE o.user_id = u.id)`
-	}
 	rows, err := db.Query(`
 		SELECT u.id, u.username, u.studio, u.role, u.status, u.created_at,
 		       (SELECT COUNT(*) FROM rs_supplier_account a WHERE a.uploaded_by = u.id),
 		       (SELECT COUNT(*) FROM rs_ccmax_account a WHERE a.uploaded_by = u.id),
-		       ` + proxyCount + `,
+		       (SELECT COUNT(*) FROM rs_supplier2_owner o WHERE o.user_id = u.id),
 		       COALESCE(mm.manager_id, 0), COALESCE(m.username, ''),
 		       (SELECT COUNT(*) FROM rs_ccmax_manager_member x WHERE x.manager_id = u.id)
 		  FROM rs_auth_user u
@@ -220,7 +210,7 @@ func handleTencentUserList(c *gin.Context) {
 	for rows.Next() {
 		var u tencentUserItem
 		if err := rows.Scan(&u.ID, &u.Username, &u.Studio, &u.Role, &u.Status, &u.CreatedAt,
-			&u.SupplierAccounts, &u.CCMaxAccounts, &u.ProxyChannels, &u.ManagerID, &u.ManagerUsername, &u.Members); err != nil {
+			&u.SupplierAccounts, &u.CCMaxAccounts, &u.Supplier2Accounts, &u.ManagerID, &u.ManagerUsername, &u.Members); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -229,7 +219,7 @@ func handleTencentUserList(c *gin.Context) {
 		for _, p := range tencentPlatforms {
 			linked := (p == tencentPlatformThirdParty && u.SupplierAccounts > 0) ||
 				(p == tencentPlatformCCMax && u.CCMaxAccounts > 0) ||
-				(p == tencentPlatformProxy && u.ProxyChannels > 0)
+				(p == tencentPlatformSupplier2 && u.Supplier2Accounts > 0)
 			if linked || slices.Contains(tencentPlatformRoles[p], u.Role) {
 				u.Platforms = append(u.Platforms, p)
 			}
