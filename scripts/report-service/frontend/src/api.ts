@@ -698,6 +698,80 @@ export type StreamGuardConfig = {
   cooldown_max_sec: number
 }
 
+// Remote stream guard (remote_stream_guard.go, report_config
+// stream_guard_remote_config): strips a failing model from a remote channel
+// for a timed cooldown; never touches remote priority. Empty profile_ids acts
+// on nothing.
+export type RemoteStreamGuardConfig = {
+  enabled: boolean
+  dry_run: boolean
+  profile_ids: number[]
+  tick_sec: number
+  window_sec: number
+  min_streams: number
+  min_failed: number
+  min_fail_rate_pct: number
+  wide_share_pct: number
+  wide_min_chans: number
+  cooldown_sec: number
+  cooldown_max_sec: number
+  min_keep: number
+  max_actions: number
+  max_pages: number
+}
+
+// One profile's outcome in the leader's last tick (or a run-now).
+export type RemoteStreamGuardRun = {
+  profile_id: number
+  run_at: number
+  skipped?: string
+  error?: string
+  logs: number
+  pages: number
+  truncated: boolean
+  streams: number
+  failed: number
+  hits: number
+  stripped: number
+  notes?: string[]
+}
+
+export type RemoteStreamGuardProfileStatus = {
+  profile_id: number
+  name: string
+  host: string
+  api_mode: string
+  proxy_configured: boolean
+  guarded: boolean
+  seller_skipped: boolean
+  last_run?: RemoteStreamGuardRun
+}
+
+export type RemoteStreamGuardStatus = {
+  enabled: boolean
+  dry_run: boolean
+  last_tick_at: number
+  profiles: RemoteStreamGuardProfileStatus[]
+  now: number
+}
+
+// restored_at = 0 while the model is still off the channel.
+export type RemoteStreamGuardEvent = {
+  id: number
+  profile_id: number
+  profile_name: string
+  channel_id: number
+  channel_name: string
+  model: string
+  streams: number
+  failed: number
+  created_at: number
+  cooldown_until: number
+  restored_at: number
+  dry_run: boolean
+  detail: string
+}
+
 export type ChanPrioEvent = {
   id: number
   channel_id: number
@@ -2336,7 +2410,33 @@ export const api = {
       body: JSON.stringify({ id }),
     }),
 
-  chanPrioEvents: (params?: { channel_id?: number; action?: string; limit?: number }) => {
+  remoteStreamGuardConfig: () => request<RemoteStreamGuardConfig>('/api/stream-guard/remote/config'),
+
+  saveRemoteStreamGuardConfig: (patch: Partial<RemoteStreamGuardConfig>) =>
+    request<RemoteStreamGuardConfig>('/api/stream-guard/remote/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+
+  remoteStreamGuardStatus: () => request<RemoteStreamGuardStatus>('/api/stream-guard/remote/status'),
+
+  remoteStreamGuardEvents: (profileID?: number) =>
+    request<{ events: RemoteStreamGuardEvent[]; now: number }>(
+      `/api/stream-guard/remote/events${profileID != null ? `?profile_id=${profileID}` : ''}`,
+    ),
+
+  remoteStreamGuardRestore: (id: number) =>
+    request<{ ok: boolean }>('/api/stream-guard/remote/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    }),
+
+  remoteStreamGuardRunNow: () =>
+    request<{ profiles: RemoteStreamGuardRun[]; dry_run: boolean }>('/api/stream-guard/remote/run-now', { method: 'POST' }),
+
+  chanPrioEvents:(params?: { channel_id?: number; action?: string; limit?: number }) => {
     const qs = new URLSearchParams()
     if (params?.channel_id != null) qs.set('channel_id', String(params.channel_id))
     if (params?.action) qs.set('action', params.action)
