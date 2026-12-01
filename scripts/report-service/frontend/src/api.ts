@@ -741,11 +741,44 @@ export type RemoteStreamGuardProfileStatus = {
   name: string
   host: string
   api_mode: string
+  // Whether the lane actually used (lane) goes through a proxy.
   proxy_configured: boolean
+  // sched when the profile has a sched_proxy or sched_token, else main.
+  lane: RemoteLaneKind
+  sched_proxy_configured: boolean
+  sched_token_configured: boolean
   guarded: boolean
   seller_skipped: boolean
   last_run?: RemoteStreamGuardRun
 }
+
+export type RemoteLaneKind = 'sched' | 'main'
+
+// One profile's scheduling lane (GET /api/scheduling/remote-lanes). The
+// sched_token itself never comes back, only whether it is set and its last 4.
+export type RemoteLane = {
+  profile_id: number
+  name: string
+  host: string
+  api_mode: string
+  main_proxy_configured: boolean
+  sched_proxy: string
+  sched_token_set: boolean
+  sched_token_last4: string
+  sched_user_id: number
+  lane: RemoteLaneKind
+}
+
+// Absent field = unchanged; sched_proxy / sched_token "" = clear.
+export type RemoteLanePatch = {
+  profile_id: number
+  sched_proxy?: string
+  sched_token?: string
+  sched_user_id?: number
+  test?: boolean
+}
+
+export type RemoteLaneTest = { ok: boolean; error?: string }
 
 export type RemoteStreamGuardStatus = {
   enabled: boolean
@@ -2435,6 +2468,24 @@ export const api = {
 
   remoteStreamGuardRunNow: () =>
     request<{ profiles: RemoteStreamGuardRun[]; dry_run: boolean }>('/api/stream-guard/remote/run-now', { method: 'POST' }),
+
+  // ---- Remote scheduling lanes (super-admin) ----
+
+  remoteLanes: () => request<{ lanes: RemoteLane[] }>('/api/scheduling/remote-lanes'),
+
+  saveRemoteLane: (patch: RemoteLanePatch) =>
+    request<{ lane: RemoteLane; test?: RemoteLaneTest }>('/api/scheduling/remote-lanes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+
+  testRemoteLane: (profileID: number) =>
+    request<RemoteLaneTest>('/api/scheduling/remote-lanes/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile_id: profileID }),
+    }),
 
   chanPrioEvents:(params?: { channel_id?: number; action?: string; limit?: number }) => {
     const qs = new URLSearchParams()
