@@ -5133,6 +5133,23 @@ func main() {
 		)`,
 		`ALTER TABLE rs_stream_guard_event ADD COLUMN IF NOT EXISTS restored_at BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE rs_stream_guard_event ADD COLUMN IF NOT EXISTS cooldown_until BIGINT NOT NULL DEFAULT 0`,
+		// Models stripped from remote channels by the remote stream-failure
+		// guard (remote_stream_guard.go); restored_at = 0 while cooling.
+		`CREATE TABLE IF NOT EXISTS rs_remote_stream_guard_event (
+			id             BIGSERIAL PRIMARY KEY,
+			profile_id     BIGINT  NOT NULL,
+			channel_id     BIGINT  NOT NULL,
+			channel_name   TEXT    NOT NULL DEFAULT '',
+			model          TEXT    NOT NULL,
+			streams        INT     NOT NULL,
+			failed         INT     NOT NULL,
+			created_at     BIGINT  NOT NULL,
+			cooldown_until BIGINT  NOT NULL,
+			restored_at    BIGINT  NOT NULL DEFAULT 0,
+			dry_run        BOOLEAN NOT NULL DEFAULT FALSE,
+			detail         TEXT    NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_remote_stream_guard_open ON rs_remote_stream_guard_event(profile_id, channel_id, model, restored_at)`,
 		`ALTER TABLE rs_key_tier ADD COLUMN IF NOT EXISTS disabled_at BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE rs_key_tier ADD COLUMN IF NOT EXISTS main_model TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE rs_key_tier ADD COLUMN IF NOT EXISTS main_limit_tpm BIGINT NOT NULL DEFAULT 0`,
@@ -5207,6 +5224,7 @@ func main() {
 	startChannelPriorityLoop()
 	startKeyTierLoop()
 	startStreamGuardLoop()
+	startRemoteStreamGuardLoop()
 	startOpsNotifyLoop()
 	startRemoteModelCooldownLoop()
 	startRemoteErrorLogSync()
@@ -5522,6 +5540,12 @@ func main() {
 	adminAPI.POST("/stream-guard/config", handleStreamGuardConfigSet)
 	adminAPI.GET("/stream-guard/events", handleStreamGuardEvents)
 	adminAPI.POST("/stream-guard/restore", handleStreamGuardRestore)
+	adminAPI.GET("/stream-guard/remote/config", handleRemoteStreamGuardConfigGet)
+	adminAPI.POST("/stream-guard/remote/config", handleRemoteStreamGuardConfigSet)
+	adminAPI.GET("/stream-guard/remote/events", handleRemoteStreamGuardEvents)
+	adminAPI.POST("/stream-guard/remote/restore", handleRemoteStreamGuardRestore)
+	adminAPI.POST("/stream-guard/remote/run-now", handleRemoteStreamGuardRunNow)
+	adminAPI.GET("/stream-guard/remote/status", handleRemoteStreamGuardStatus)
 	adminAPI.GET("/ops-notify/config", handleOpsNotifyConfigGet)
 	adminAPI.POST("/ops-notify/config", handleOpsNotifyConfigSet)
 	adminAPI.GET("/ops-notify/messages", handleOpsNotifyMessages)
