@@ -4753,6 +4753,13 @@ func main() {
 		// token on a forked remote, /api/seller/channel/* only). Resolved
 		// by host inside remoteDoRaw, same as proxy.
 		`ALTER TABLE remote_newapi_profile ADD COLUMN IF NOT EXISTS api_mode TEXT NOT NULL DEFAULT 'admin'`,
+		// Scheduling lane (remoteSchedLaneForHost): a separate proxy and
+		// access token for the scheduler calls, so they do not share the
+		// remote's per-IP rate limit with uploads. sched_token is encrypted
+		// like access_token_enc. Empty / 0 ⇒ the main lane's value.
+		`ALTER TABLE remote_newapi_profile ADD COLUMN IF NOT EXISTS sched_proxy   TEXT   NOT NULL DEFAULT ''`,
+		`ALTER TABLE remote_newapi_profile ADD COLUMN IF NOT EXISTS sched_token   TEXT   NOT NULL DEFAULT ''`,
+		`ALTER TABLE remote_newapi_profile ADD COLUMN IF NOT EXISTS sched_user_id BIGINT NOT NULL DEFAULT 0`,
 		// Per-(profile, studio) accept/reject flag for studio operator key
 		// uploads. Missing row = accepting; accepting=false rejects the
 		// enqueue with 403. Super admin toggles this from the queue panel.
@@ -5649,6 +5656,11 @@ func main() {
 	superAPI.POST("/remote-newapi/profiles", handleRemoteProfileCreate)
 	superAPI.PATCH("/remote-newapi/profiles/:id", handleRemoteProfileUpdate)
 	superAPI.DELETE("/remote-newapi/profiles/:id", handleRemoteProfileDelete)
+	// Scheduling lanes carry a proxy + access token, so they sit at the
+	// same level as editing a profile's proxy.
+	superAPI.GET("/scheduling/remote-lanes", handleRemoteLanesList)
+	superAPI.POST("/scheduling/remote-lanes", handleRemoteLaneUpdate)
+	superAPI.POST("/scheduling/remote-lanes/test", handleRemoteLaneTest)
 	// Per-profile visibility allowlist. GET lists current allowlist +
 	// available role=3 users; PUT replaces the allowlist. Empty list =
 	// visible to all remote_studio_operator users (default). Admin+ is

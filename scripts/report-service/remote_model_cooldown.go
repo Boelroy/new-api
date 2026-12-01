@@ -380,6 +380,7 @@ func (cc rmcCredCache) get(profileID int64) rmcCreds {
 func runRMCTick(ctx context.Context, cfg rmcConfig, strip bool) rmcSummary {
 	rmcTickMu.Lock()
 	defer rmcTickMu.Unlock()
+	ctx = withRemoteSchedLane(ctx)
 	var sum rmcSummary
 	creds := rmcCredCache{}
 	actionsLeft := cfg.MaxActions
@@ -1024,7 +1025,7 @@ func handleRMCRestore(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no active cooldown for that channel and model"})
 		return
 	}
-	if err := rmcRestore(c.Request.Context(), rmcCredCache{}, r, "manual_restore"); err != nil {
+	if err := rmcRestore(withRemoteSchedLane(c.Request.Context()), rmcCredCache{}, r, "manual_restore"); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}

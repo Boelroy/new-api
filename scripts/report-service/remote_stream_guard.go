@@ -17,8 +17,8 @@ package main
 // hits on the same (profile, channel, model) within 24h double the cooldown
 // up to cooldown_max_sec.
 //
-// Every remote call goes through remoteDoJSON, which routes over the
-// profile's own proxy. An empty profile list acts on nothing, so the guard
+// Every remote call goes through remoteDoJSON on the profile's scheduling
+// lane (its sched_proxy / sched_token when set, else the main ones). An empty profile list acts on nothing, so the guard
 // does no harm right after a deploy. Seller-mode profiles have no /api/log and
 // are skipped. Each strip is recorded in rs_remote_stream_guard_event, and due
 // cooldowns are restored even while the guard is switched off.
@@ -233,6 +233,7 @@ func startRemoteStreamGuardLoop() {
 func runRemoteStreamGuardTick(ctx context.Context, cfg remoteStreamGuardConfig, strip bool) []remoteStreamGuardProfileStatus {
 	remoteStreamGuardMu.Lock()
 	defer remoteStreamGuardMu.Unlock()
+	ctx = withRemoteSchedLane(ctx)
 	restoreDueRemoteStreamGuard(ctx)
 	if !strip {
 		return nil
@@ -634,7 +635,7 @@ func handleRemoteStreamGuardRestore(c *gin.Context) {
 	}
 	remoteStreamGuardMu.Lock()
 	defer remoteStreamGuardMu.Unlock()
-	err := restoreRemoteStreamGuardEvent(c.Request.Context(), payload.ID, "manual")
+	err := restoreRemoteStreamGuardEvent(withRemoteSchedLane(c.Request.Context()), payload.ID, "manual")
 	switch {
 	case errors.Is(err, errStreamGuardNoEvent):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -660,8 +661,9 @@ func handleRemoteStreamGuardRunNow(c *gin.Context) {
 }
 
 // handleRemoteStreamGuardStatus lists every remote profile with whether it is
-// guarded, whether its calls go through a proxy, whether it is skipped as
-// seller-mode, and the last tick's outcome for it.
+// guarded, the lane its calls take (sched when a sched_proxy or sched_token
+// is set, else main) and whether that lane goes through a proxy, whether it
+// is skipped as seller-mode, and the last tick's outcome for it.
 func handleRemoteStreamGuardStatus(c *gin.Context) {
 	cfg := loadRemoteStreamGuardConfig()
 	var last struct {
@@ -673,7 +675,9 @@ func handleRemoteStreamGuardStatus(c *gin.Context) {
 	if err := db.QueryRow(`SELECT value FROM report_config WHERE key = $1`, cfgRemoteStreamGuardStatus).Scan(&raw); err == nil {
 		_ = json.Unmarshal([]byte(raw), &last)
 	}
-	rows, err := db.Query(`SELECT id, name, host, api_mode, COALESCE(proxy,'') <> '' FROM remote_newapi_profile ORDER BY id`)
+	rows, err := db.Query(`
+		SELECT id, name, host, api_mode, proxy <> '', sched_proxy <> '', sched_token <> ''
+		FROM remote_newapi_profile ORDER BY id`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -683,15 +687,20 @@ func handleRemoteStreamGuardStatus(c *gin.Context) {
 	for rows.Next() {
 		var id int64
 		var name, host, apiMode string
-		var hasProxy bool
-		if err := rows.Scan(&id, &name, &host, &apiMode, &hasProxy); err != nil {
+		var mainProxy, schedProxy, schedToken bool
+		if err := rows.Scan(&id, &name, &host, &apiMode, &mainProxy, &schedProxy, &schedToken); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		lane := "main"
+		if schedProxy || schedToken {
+			lane = "sched"
+		}
 		item := gin.H{
 			"profile_id": id, "name": name, "host": host, "api_mode": apiMode,
-			"proxy_configured": hasProxy, "guarded": slices.Contains(cfg.ProfileIDs, id),
-			"seller_skipped": apiMode == remoteAPIModeSeller,
+			"lane": lane, "proxy_configured": schedProxy || mainProxy,
+			"sched_proxy_configured": schedProxy, "sched_token_configured": schedToken,
+			"guarded": slices.Contains(cfg.ProfileIDs, id), "seller_skipped": apiMode == remoteAPIModeSeller,
 		}
 		for _, st := range last.Profiles {
 			if st.ProfileID == id {
