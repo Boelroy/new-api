@@ -262,6 +262,7 @@ func TestRemoteStreamGuardTick(t *testing.T) {
 			ProfileID       int64                           `json:"profile_id"`
 			ProxyConfigured bool                            `json:"proxy_configured"`
 			SellerSkipped   bool                            `json:"seller_skipped"`
+			Lane            string                          `json:"lane"`
 			Guarded         bool                            `json:"guarded"`
 			LastRun         *remoteStreamGuardProfileStatus `json:"last_run"`
 		} `json:"profiles"`
@@ -272,6 +273,7 @@ func TestRemoteStreamGuardTick(t *testing.T) {
 	assert.False(t, got.Profiles[0].SellerSkipped)
 	assert.True(t, got.Profiles[1].ProxyConfigured)
 	assert.True(t, got.Profiles[1].SellerSkipped)
+	assert.Equal(t, "main", got.Profiles[1].Lane)
 	assert.True(t, got.Profiles[1].Guarded)
 	require.NotNil(t, got.Profiles[1].LastRun)
 	assert.Contains(t, got.Profiles[1].LastRun.Skipped, "seller")

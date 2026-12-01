@@ -1159,6 +1159,65 @@ func remoteTransportForHost(host string) (proxy, apiMode string) {
 	return strings.TrimSpace(proxy), apiMode
 }
 
+// The scheduling lane is an optional second way into a remote: its own proxy
+// (egress IP) and its own access token, so the schedulers (model cooldown,
+// stream guard, the error-log sync feeding them) stop competing with uploads
+// and operators for the remote's per-IP /api rate limit. A context marked with
+// withRemoteSchedLane makes remoteDoRaw use the profile's sched_* columns;
+// unmarked calls are unchanged. sched_proxy falls back to proxy on its own;
+// sched_token and sched_user_id go together (a token only works for its own
+// user), falling back to the main pair when no sched_token is set. A 429 on
+// the lane is returned as is, never retried on the main lane.
+type remoteSchedLaneKey struct{}
+
+func withRemoteSchedLane(ctx context.Context) context.Context {
+	return context.WithValue(ctx, remoteSchedLaneKey{}, true)
+}
+
+func isRemoteSchedLane(ctx context.Context) bool {
+	v, _ := ctx.Value(remoteSchedLaneKey{}).(bool)
+	return v
+}
+
+// remoteSchedLane is the decrypted scheduling lane of one profile; empty
+// fields mean "use the main lane's".
+type remoteSchedLane struct {
+	proxy  string
+	token  string
+	userID int64
+}
+
+var errRemoteSchedLaneNoUser = errors.New("sched_token is set but sched_user_id is not")
+
+// remoteSchedLaneForHost reads the scheduling lane of the profile at host,
+// resolved the same way as remoteTransportForHost. No row = no lane.
+func remoteSchedLaneForHost(host string) (remoteSchedLane, error) {
+	var lane remoteSchedLane
+	var enc string
+	err := db.QueryRow(
+		`SELECT sched_proxy, sched_token, sched_user_id FROM remote_newapi_profile WHERE host=$1 LIMIT 1`,
+		host,
+	).Scan(&lane.proxy, &enc, &lane.userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return remoteSchedLane{}, nil
+	}
+	if err != nil {
+		return remoteSchedLane{}, err
+	}
+	lane.proxy = strings.TrimSpace(lane.proxy)
+	if enc == "" {
+		lane.userID = 0
+		return lane, nil
+	}
+	if lane.userID <= 0 {
+		return remoteSchedLane{}, errRemoteSchedLaneNoUser
+	}
+	if lane.token, err = decryptRemoteToken(enc); err != nil {
+		return remoteSchedLane{}, fmt.Errorf("decrypt sched_token: %v", err)
+	}
+	return lane, nil
+}
+
 // remoteAPIPath maps a stock admin path onto the profile's API mode. Seller
 // mode moves /api/channel/* under /api/seller/channel/ and rejects what the
 // seller API lacks (channel search, every /api/log endpoint).
@@ -1229,6 +1288,18 @@ func remoteDoJSON(ctx context.Context, method, host, path, token string, userID 
 // would wrongly treat as empty on success.
 func remoteDoRaw(ctx context.Context, method, host, path, token string, userID int64, query url.Values, body any) ([]byte, error) {
 	proxy, apiMode := remoteTransportForHost(host)
+	if isRemoteSchedLane(ctx) {
+		lane, err := remoteSchedLaneForHost(host)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: scheduling lane: %w", method, path, err)
+		}
+		if lane.proxy != "" {
+			proxy = lane.proxy
+		}
+		if lane.token != "" {
+			token, userID = lane.token, lane.userID
+		}
+	}
 	modePath, err := remoteAPIPath(apiMode, path)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
@@ -6685,7 +6756,8 @@ func syncOneProfileErrorLogs(profileID int64) {
 	}
 	endAt := now.Unix()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	// Feeds the model cooldown, so it rides the scheduling lane.
+	ctx, cancel := context.WithTimeout(withRemoteSchedLane(context.Background()), 90*time.Second)
 	defer cancel()
 
 	ingested := 0
@@ -7086,4 +7158,149 @@ func autoDisableRemoteChannel(host string, userID int64, token string, cand auto
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return remoteSetChannelStatus(ctx, host, token, userID, cand.ChannelID, 2)
+}
+
+// ---- Scheduling lanes (调度页 远程调度通道, super-admin) ----
+
+// listRemoteLanes describes each profile's scheduling lane (all profiles when
+// profileID is 0). The sched_token never leaves the server: only whether it
+// is set and its last 4 characters.
+func listRemoteLanes(profileID int64) ([]gin.H, error) {
+	rows, err := db.Query(`
+		SELECT id, name, host, api_mode, proxy, sched_proxy, sched_token, sched_user_id
+		FROM remote_newapi_profile WHERE $1 = 0 OR id = $1 ORDER BY id`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	lanes := make([]gin.H, 0)
+	for rows.Next() {
+		var id, schedUserID int64
+		var name, host, apiMode, proxy, schedProxy, schedTokenEnc string
+		if err := rows.Scan(&id, &name, &host, &apiMode, &proxy, &schedProxy, &schedTokenEnc, &schedUserID); err != nil {
+			return nil, err
+		}
+		last4 := ""
+		if tok, err := decryptRemoteToken(schedTokenEnc); err == nil && len(tok) >= 4 {
+			last4 = tok[len(tok)-4:]
+		}
+		lane := "main"
+		if schedProxy != "" || schedTokenEnc != "" {
+			lane = "sched"
+		}
+		lanes = append(lanes, gin.H{
+			"profile_id": id, "name": name, "host": host, "api_mode": apiMode,
+			"main_proxy_configured": proxy != "", "sched_proxy": schedProxy,
+			"sched_token_set": schedTokenEnc != "", "sched_token_last4": last4,
+			"sched_user_id": schedUserID, "lane": lane,
+		})
+	}
+	return lanes, rows.Err()
+}
+
+func handleRemoteLanesList(c *gin.Context) {
+	lanes, err := listRemoteLanes(0)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"lanes": lanes})
+}
+
+// handleRemoteLaneUpdate sets one profile's lane. An absent field is left
+// as is; sched_proxy "" and sched_token "" clear them. A sched_token without
+// a sched_user_id is refused, since it would be sent for the wrong user.
+// With test set, the saved lane is tried right away.
+func handleRemoteLaneUpdate(c *gin.Context) {
+	var body struct {
+		ProfileID   int64   `json:"profile_id"`
+		SchedProxy  *string `json:"sched_proxy"`
+		SchedToken  *string `json:"sched_token"`
+		SchedUserID *int64  `json:"sched_user_id"`
+		Test        bool    `json:"test"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.ProfileID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_id required"})
+		return
+	}
+	var schedProxy, schedTokenEnc string
+	var schedUserID int64
+	err := db.QueryRow(`SELECT sched_proxy, sched_token, sched_user_id FROM remote_newapi_profile WHERE id=$1`,
+		body.ProfileID).Scan(&schedProxy, &schedTokenEnc, &schedUserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "profile not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if body.SchedProxy != nil {
+		if schedProxy, err = normalizeProxy(*body.SchedProxy); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	if body.SchedToken != nil {
+		if schedTokenEnc, err = encryptRemoteToken(strings.TrimSpace(*body.SchedToken)); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "encrypt token: " + err.Error()})
+			return
+		}
+	}
+	if body.SchedUserID != nil {
+		if *body.SchedUserID < 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "sched_user_id must not be negative"})
+			return
+		}
+		schedUserID = *body.SchedUserID
+	}
+	if schedTokenEnc != "" && schedUserID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sched_user_id is required with sched_token"})
+		return
+	}
+	if _, err := db.Exec(`UPDATE remote_newapi_profile SET sched_proxy=$1, sched_token=$2, sched_user_id=$3 WHERE id=$4`,
+		schedProxy, schedTokenEnc, schedUserID, body.ProfileID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	lanes, err := listRemoteLanes(body.ProfileID)
+	if err != nil || len(lanes) == 0 {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("reload lane: %v", err)})
+		return
+	}
+	resp := gin.H{"lane": lanes[0]}
+	if body.Test {
+		resp["test"] = testRemoteSchedLane(c.Request.Context(), body.ProfileID)
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+func handleRemoteLaneTest(c *gin.Context) {
+	var body struct {
+		ProfileID int64 `json:"profile_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.ProfileID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "profile_id required"})
+		return
+	}
+	c.JSON(http.StatusOK, testRemoteSchedLane(c.Request.Context(), body.ProfileID))
+}
+
+// testRemoteSchedLane makes one light read-only call (the first channel) on
+// the profile's scheduling lane, so an operator can see the proxy and token
+// work before a scheduler depends on them.
+func testRemoteSchedLane(ctx context.Context, profileID int64) gin.H {
+	host, userID, token, err := loadRemoteProfileByID(profileID)
+	if err != nil {
+		return gin.H{"ok": false, "error": err.Error()}
+	}
+	cctx, cancel := context.WithTimeout(withRemoteSchedLane(ctx), 20*time.Second)
+	defer cancel()
+	q := url.Values{}
+	q.Set("p", "1")
+	q.Set("page_size", "1")
+	if _, err := remoteDoJSON(cctx, http.MethodGet, host, "/api/channel/", token, userID, q, nil); err != nil {
+		return gin.H{"ok": false, "error": err.Error()}
+	}
+	return gin.H{"ok": true}
 }

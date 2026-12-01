@@ -5,6 +5,8 @@ import { Button, Card } from '../components/ui'
 import { toast, confirmDialog } from '../components/feedback'
 import {
   api,
+  type RemoteLane,
+  type RemoteLaneTest,
   type RemoteStreamGuardConfig,
   type RemoteStreamGuardEvent,
   type RemoteStreamGuardRun,
@@ -399,14 +401,14 @@ function RemoteStreamGuardPanel() {
             <table className="w-full text-xs whitespace-nowrap border-separate border-spacing-0">
               <thead>
                 <tr>
-                  {['Profile', '模式', '代理', '守护', '上次结果'].map(h => (
+                  {['Profile', '模式', '通道', '代理', '守护', '上次结果'].map(h => (
                     <th key={h} className="bg-gray-50 px-3 py-2 text-left mono-label border-b border-gray-200">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {profiles.length === 0 && (
-                  <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-400">没有远程 Profile</td></tr>
+                  <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-400">没有远程 Profile</td></tr>
                 )}
                 {profiles.map(p => {
                   const run = p.last_run
@@ -418,6 +420,9 @@ function RemoteStreamGuardPanel() {
                       </td>
                       <td className="px-3 py-1.5 border-b border-gray-50">
                         {p.seller_skipped ? <span className="text-gray-500">seller（无日志接口，跳过）</span> : p.api_mode || 'admin'}
+                      </td>
+                      <td className="px-3 py-1.5 border-b border-gray-50">
+                        {p.lane === 'sched' ? <span className="text-sky-700">调度通道</span> : <span className="text-gray-500">主通道</span>}
                       </td>
                       <td className="px-3 py-1.5 border-b border-gray-50">
                         {p.proxy_configured ? <span className="text-emerald-600">走代理</span> : <span className="text-gray-500">直连</span>}
@@ -500,6 +505,187 @@ function RemoteStreamGuardPanel() {
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+    </>
+  )
+}
+
+// One profile's editable scheduling lane. Token is write-only: the input
+// starts empty, and an empty input on save leaves the stored token alone.
+function RemoteLaneRow({ lane, onSaved }: { lane: RemoteLane; onSaved: (l: RemoteLane) => void }) {
+  const [proxy, setProxy] = useState(lane.sched_proxy)
+  const [token, setToken] = useState('')
+  const [userID, setUserID] = useState(lane.sched_user_id ? String(lane.sched_user_id) : '')
+  const [busy, setBusy] = useState<'' | 'save' | 'test' | 'clear'>('')
+  const [result, setResult] = useState<RemoteLaneTest | null>(null)
+
+  const save = async (test: boolean) => {
+    const uid = userID.trim() === '' ? 0 : Number(userID)
+    if (!Number.isInteger(uid) || uid < 0) {
+      toast.error('user id 必须是非负整数')
+      return
+    }
+    setBusy(test ? 'test' : 'save')
+    setResult(null)
+    try {
+      const res = await api.saveRemoteLane({
+        profile_id: lane.profile_id,
+        sched_proxy: proxy.trim(),
+        sched_user_id: uid,
+        ...(token.trim() ? { sched_token: token.trim() } : {}),
+        test,
+      })
+      onSaved(res.lane)
+      setToken('')
+      if (res.test) setResult(res.test)
+      else toast.success(`${lane.name} 调度通道已保存`)
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const test = async () => {
+    setBusy('test')
+    setResult(null)
+    try {
+      setResult(await api.testRemoteLane(lane.profile_id))
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const clearToken = async () => {
+    if (!(await confirmDialog({ message: `清除 ${lane.name} 的调度 token？之后调度调用用主 token。`, confirmText: '清除' }))) return
+    setBusy('clear')
+    try {
+      const res = await api.saveRemoteLane({ profile_id: lane.profile_id, sched_token: '', sched_user_id: 0 })
+      onSaved(res.lane)
+      setUserID('')
+      toast.success('已清除调度 token')
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const dirty = proxy.trim() !== lane.sched_proxy || token.trim() !== '' ||
+    (userID.trim() === '' ? 0 : Number(userID)) !== lane.sched_user_id
+  const cell = 'px-3 py-2 border-b border-gray-50 align-top'
+  const input = 'border border-gray-200 rounded-md px-2 py-1 text-xs bg-gray-50 focus:outline-none focus:border-gray-900'
+
+  return (
+    <tr className="hover:bg-gray-50">
+      <td className={cell}>
+        <div className="font-mono">{lane.name}</div>
+        <div className="text-[11px] text-gray-400">{lane.host}{lane.api_mode === 'seller' ? ' · seller' : ''}</div>
+      </td>
+      <td className={cell}>
+        {lane.lane === 'sched'
+          ? <span className="text-sky-700 font-medium">调度通道</span>
+          : <span className="text-gray-500">主通道</span>}
+        <div className="text-[11px] text-gray-400">
+          主通道{lane.main_proxy_configured ? '走代理' : '直连'}
+        </div>
+      </td>
+      <td className={cell}>
+        <input value={proxy} onChange={e => setProxy(e.target.value)} placeholder="空 = 用主通道代理"
+          className={input + ' w-64 font-mono'} />
+      </td>
+      <td className={cell}>
+        <input type="password" autoComplete="new-password" value={token} onChange={e => setToken(e.target.value)}
+          placeholder={lane.sched_token_set ? '留空 = 不改' : '空 = 用主 token'} className={input + ' w-48 font-mono'} />
+        <div className="text-[11px] text-gray-400 mt-0.5">
+          {lane.sched_token_set ? (
+            <>
+              已设 ····{lane.sched_token_last4}
+              <button className="ml-2 underline hover:text-gray-700 disabled:opacity-50" disabled={busy !== ''}
+                onClick={() => void clearToken()}>清除</button>
+            </>
+          ) : '未设'}
+        </div>
+      </td>
+      <td className={cell}>
+        <input value={userID} onChange={e => setUserID(e.target.value)} inputMode="numeric" placeholder="token 所属用户"
+          className={input + ' w-28 tabular-nums'} />
+      </td>
+      <td className={cell + ' whitespace-nowrap'}>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" disabled={busy !== '' || !dirty} onClick={() => void save(false)}>
+            {busy === 'save' ? '保存中…' : '保存'}
+          </Button>
+          <Button variant="outline" size="sm" disabled={busy !== ''} onClick={() => void (dirty ? save(true) : test())}
+            title={dirty ? '保存并用新通道试调一次' : '用当前通道试调一次'}>
+            {busy === 'test' ? '测试中…' : dirty ? '保存并测试' : '测试'}
+          </Button>
+        </div>
+        {result && (
+          <div className={`text-[11px] mt-1 max-w-xs whitespace-normal ${result.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+            {result.ok ? '通道可用' : `失败：${result.error ?? '未知错误'}`}
+          </div>
+        )}
+      </td>
+    </tr>
+  )
+}
+
+// 远程调度通道: per remote profile, an optional proxy + access token used only
+// by the schedulers (model cooldown, stream guard, error-log sync), so they do
+// not share the remote's per-IP rate limit with uploads and operators.
+function RemoteLanesPanel() {
+  const [lanes, setLanes] = useState<RemoteLane[] | null>(null)
+  const [loadError, setLoadError] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      setLanes((await api.remoteLanes()).lanes)
+      setLoadError('')
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const onSaved = (l: RemoteLane) => setLanes(prev => prev?.map(x => (x.profile_id === l.profile_id ? l : x)) ?? null)
+
+  return (
+    <>
+      <p className="text-xs text-gray-500 mb-4">
+        给每个远程 Profile 配一条调度专用通道（单独的代理和 access token）。模型冷却、断流守护以及给冷却供数的错误日志同步走这条通道，上号、获取用量等其他调用仍走主通道。没填的项退回主通道；token 必须和它所属的 user id 一起填。调度通道遇到 429 不会改走主通道。仅超级管理员可配置。
+      </p>
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-2 border-b border-gray-100 text-[11px] font-medium text-gray-700 flex items-center justify-between">
+          <span>远程 Profile（{lanes?.length ?? 0}）</span>
+          <button className="text-[11px] text-gray-400 hover:text-gray-700" onClick={() => void load()}>刷新</button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs whitespace-nowrap border-separate border-spacing-0">
+            <thead>
+              <tr>
+                {['Profile', '当前生效', '调度代理', '调度 Token', 'User ID', ''].map(h => (
+                  <th key={h} className="bg-gray-50 px-3 py-2 text-left mono-label border-b border-gray-200">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {loadError && (
+                <tr><td colSpan={6} className="px-3 py-6 text-center text-rose-600">{loadError}</td></tr>
+              )}
+              {!loadError && lanes === null && (
+                <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-400">加载中…</td></tr>
+              )}
+              {lanes?.length === 0 && (
+                <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-400">没有远程 Profile</td></tr>
+              )}
+              {lanes?.map(l => <RemoteLaneRow key={l.profile_id} lane={l} onSaved={onSaved} />)}
+            </tbody>
+          </table>
         </div>
       </div>
     </>
@@ -631,13 +817,14 @@ function TierGuardPanel() {
   )
 }
 
-type Tab = 'cooldown' | 'priority' | 'stream' | 'tier'
+type Tab = 'cooldown' | 'priority' | 'stream' | 'tier' | 'lanes'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'cooldown', label: '模型限流冷却' },
   { id: 'priority', label: '渠道优先级自调' },
   { id: 'stream', label: '断流处理' },
   { id: 'tier', label: 'Tier 巡检' },
+  { id: 'lanes', label: '远程调度通道' },
 ]
 
 export default function Scheduling() {
@@ -665,6 +852,7 @@ export default function Scheduling() {
       {tab === 'priority' && <ChannelPriorityPanel />}
       {tab === 'stream' && <StreamGuardPanel />}
       {tab === 'tier' && <TierGuardPanel />}
+      {tab === 'lanes' && <RemoteLanesPanel />}
     </Layout>
   )
 }

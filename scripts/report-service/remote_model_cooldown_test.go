@@ -1,8 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,5 +141,131 @@ func TestRemoteAPIPath(t *testing.T) {
 		}
 		require.NoError(t, err, tc.path)
 		assert.Equal(t, tc.want, got)
+	}
+}
+
+// The scheduling lane: a marked context takes the profile's sched_proxy and
+// sched_token / sched_user_id, each falling back to the main lane on its own;
+// an unmarked call keeps the main lane; a sched_token without a user id fails
+// before any request. The lanes API never returns the token in clear.
+func TestRemoteSchedLane(t *testing.T) {
+	tencentTestDB(t)
+	gin.SetMode(gin.TestMode)
+
+	var mu sync.Mutex
+	var gotAuth, gotUser string
+	var remoteHits atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remoteHits.Add(1)
+		mu.Lock()
+		gotAuth, gotUser = r.Header.Get("Authorization"), r.Header.Get("New-Api-User")
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"success":true,"data":{"items":[]}}`))
+	}))
+	t.Cleanup(remote.Close)
+	// Plain forward proxy that counts what it carries.
+	countingProxy := func(hits *atomic.Int32) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			out, err := http.NewRequest(r.Method, r.URL.String(), r.Body)
+			require.NoError(t, err)
+			out.Header = r.Header.Clone()
+			resp, err := http.DefaultTransport.RoundTrip(out)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			w.WriteHeader(resp.StatusCode)
+			_, _ = io.Copy(w, resp.Body)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	var mainHits, schedHits atomic.Int32
+	mainProxy, schedProxy := countingProxy(&mainHits), countingProxy(&schedHits)
+
+	mainEnc, err := encryptRemoteToken("main-token")
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO remote_newapi_profile (id, name, host, user_id, access_token_enc, proxy, api_mode)
+		VALUES (1, 'aaaasl', $1, 1, $2, $3, 'admin')`, remote.URL, mainEnc, mainProxy.URL)
+	require.NoError(t, err)
+
+	post := func(handler gin.HandlerFunc, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		handler(c)
+		return w
+	}
+	assert.Equal(t, http.StatusBadRequest, post(handleRemoteLaneUpdate, `{"profile_id":1,"sched_token":"sched-secret-9876"}`).Code,
+		"a token without its user id is refused")
+	assert.Equal(t, http.StatusBadRequest, post(handleRemoteLaneUpdate, `{"profile_id":1,"sched_proxy":"ftp://x:1"}`).Code)
+
+	w := post(handleRemoteLaneUpdate, `{"profile_id":1,"sched_token":"sched-secret-9876","sched_user_id":7,"sched_proxy":"`+schedProxy.URL+`","test":true}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "sched-secret")
+	var saved struct {
+		Lane map[string]any `json:"lane"`
+		Test map[string]any `json:"test"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &saved))
+	assert.Equal(t, true, saved.Test["ok"], saved.Test)
+	assert.Equal(t, "sched", saved.Lane["lane"])
+	assert.Equal(t, "9876", saved.Lane["sched_token_last4"])
+	assert.Equal(t, "sched-secret-9876", gotAuth)
+	assert.Equal(t, "7", gotUser)
+
+	lw := httptest.NewRecorder()
+	lc, _ := gin.CreateTestContext(lw)
+	lc.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	handleRemoteLanesList(lc)
+	require.Equal(t, http.StatusOK, lw.Code)
+	assert.NotContains(t, lw.Body.String(), "sched-secret")
+	assert.Contains(t, lw.Body.String(), `"sched_token_last4":"9876"`)
+
+	cases := []struct {
+		name             string
+		marked           bool
+		proxy, token     string
+		userID           int64
+		wantErr          bool
+		wantProxy        string // "main" | "sched" | "" (no request)
+		wantAuth, wantID string
+	}{
+		{"unmarked ignores the lane", false, schedProxy.URL, "sched-secret-9876", 7, false, "main", "main-token", "1"},
+		{"full lane", true, schedProxy.URL, "sched-secret-9876", 7, false, "sched", "sched-secret-9876", "7"},
+		{"proxy only", true, schedProxy.URL, "", 0, false, "sched", "main-token", "1"},
+		{"token only", true, "", "sched-secret-9876", 7, false, "main", "sched-secret-9876", "7"},
+		{"empty lane", true, "", "", 7, false, "main", "main-token", "1"},
+		{"token without user id", true, schedProxy.URL, "sched-secret-9876", 0, true, "", "", ""},
+	}
+	for _, tc := range cases {
+		enc, err := encryptRemoteToken(tc.token)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE remote_newapi_profile SET sched_proxy=$1, sched_token=$2, sched_user_id=$3 WHERE id=1`,
+			tc.proxy, enc, tc.userID)
+		require.NoError(t, err)
+		mainHits.Store(0)
+		schedHits.Store(0)
+		remoteHits.Store(0)
+		gotAuth, gotUser = "", ""
+		ctx := context.Background()
+		if tc.marked {
+			ctx = withRemoteSchedLane(ctx)
+		}
+		_, err = remoteDoJSON(ctx, http.MethodGet, remote.URL, "/api/channel/", "main-token", 1, nil, nil)
+		if tc.wantErr {
+			assert.ErrorIs(t, err, errRemoteSchedLaneNoUser, tc.name)
+			assert.Zero(t, remoteHits.Load()+mainHits.Load()+schedHits.Load(), tc.name)
+			continue
+		}
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, int32(1), remoteHits.Load(), tc.name)
+		assert.Equal(t, tc.wantProxy == "main", mainHits.Load() == 1, tc.name)
+		assert.Equal(t, tc.wantProxy == "sched", schedHits.Load() == 1, tc.name)
+		assert.Equal(t, tc.wantAuth, gotAuth, tc.name)
+		assert.Equal(t, tc.wantID, gotUser, tc.name)
 	}
 }
