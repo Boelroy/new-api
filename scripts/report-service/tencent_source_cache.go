@@ -251,7 +251,8 @@ func tencentSourceCacheBackfill(now time.Time) {
 }
 
 // startTencentSourceCacheLoop checks the daily refresh every minute on the
-// leader, and fills missing months the first time this node leads.
+// leader, and fills missing months the first time this node leads. The
+// usage report's refresh (tencent_usage.go) rides the same loop.
 func startTencentSourceCacheLoop() {
 	go func() {
 		backfilled := false
@@ -266,6 +267,9 @@ func startTencentSourceCacheLoop() {
 			}
 			if ran, err := tencentSourceCacheTick(time.Now()); err != nil {
 				log.Printf("[tencent-cache] daily refresh (ran=%v): %v", ran, err)
+			}
+			if err := tencentUsageTick(time.Now()); err != nil {
+				log.Printf("[tencent-usage] refresh: %v", err)
 			}
 		}
 	}()

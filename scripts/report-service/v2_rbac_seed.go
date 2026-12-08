@@ -167,6 +167,14 @@ var builtinRoleSeeds = []builtinRoleSeed{
 		},
 	},
 	{
+		// 腾讯用量查看: reads the 腾讯用量 report (GET /api/tencent/usage) and
+		// nothing else; authMiddleware confines the V1 tier
+		// (minTencentViewerRole), so the role carries no V2 permission.
+		Name:        RoleTencentViewer,
+		DisplayName: "腾讯用量查看",
+		Level:       LevelTencentViewer,
+	},
+	{
 		Name:        RoleTester,
 		DisplayName: "Tester",
 		Level:       LevelTester,
@@ -326,6 +334,8 @@ func builtinRoleNameForLegacy(v1Role int) string {
 		return RoleCCMaxManager
 	case minSupplierGynhRole:
 		return RoleSupplierGynh
+	case minTencentViewerRole:
+		return RoleTencentViewer
 	case minStudioOperatorRole:
 		return RoleStudioOperator
 	case minTesterRole:

@@ -198,6 +198,18 @@ var tencentSchemaStatements = []string{
 	// The source set the rows were computed with (tencentSourceCacheVersion);
 	// rows of an older set read as never computed.
 	`ALTER TABLE rs_tencent_source_cache ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 0`,
+	// Each month's daily usage (tencentUsageRow JSON, tencent_usage.go),
+	// refreshed by the leader and on demand; columns as rs_tencent_source_cache.
+	`CREATE TABLE IF NOT EXISTS rs_tencent_usage_cache (
+		month           TEXT PRIMARY KEY,
+		rows            TEXT   NOT NULL DEFAULT '[]',
+		warnings        TEXT   NOT NULL DEFAULT '[]',
+		computed_at     BIGINT NOT NULL DEFAULT 0,
+		duration_ms     BIGINT NOT NULL DEFAULT 0,
+		computing_since BIGINT NOT NULL DEFAULT 0,
+		error           TEXT   NOT NULL DEFAULT '',
+		updated_at      BIGINT NOT NULL DEFAULT 0
+	)`,
 }
 
 // tencentConfigSeedMonth is the first settled month; its config (the October
@@ -601,8 +613,16 @@ var tencentPortalNotConfigured = map[string]string{
 // account and model, up to today; the portal only keeps tencentPortalBillDays
 // of bills.
 func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now time.Time) ([]tencentSourceRow, []string, error) {
+	rows, _, warnings, err := loadTencentPortalBill(platform, s, start, end, now)
+	return rows, warnings, err
+}
+
+// loadTencentPortalBill reads a portal login's bill of the month as
+// loadTencentPortalRows bills it, and also per Beijing day (vendor × model,
+// tencent_usage.go): the same bill rows, so the days add up to the month.
+func loadTencentPortalBill(platform string, s *portalWebSession, start, end, now time.Time) ([]tencentSourceRow, []tencentUsageRow, []string, error) {
 	if !s.configured() {
-		return nil, []string{tencentPortalNotConfigured[platform]}, nil
+		return nil, nil, []string{tencentPortalNotConfigured[platform]}, nil
 	}
 	now = now.In(supplierPortalLoc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, supplierPortalLoc)
@@ -611,7 +631,7 @@ func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now
 		to = today
 	}
 	if to.Before(from) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	warnings := []string{}
 	if earliest := today.AddDate(0, 0, -tencentPortalBillDays); from.Before(earliest) {
@@ -621,7 +641,7 @@ func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now
 
 	roster, err := fetchPortalAccounts(s)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	accounts := map[int64]portalAccount{}
 	ids := []int64{}
@@ -635,18 +655,24 @@ func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now
 		accounts[a.ID] = a
 	}
 	if len(ids) == 0 {
-		return nil, warnings, nil
+		return nil, nil, warnings, nil
 	}
 	bill, err := portalBillQuery(s, ids, from, to)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	type key struct {
 		id    int64
 		model string
 	}
+	type dayKey struct {
+		key
+		day string
+	}
 	costs := map[key]float64{}
 	order := []key{}
+	dayCosts := map[dayKey]float64{}
+	dayOrder := []dayKey{}
 	for _, b := range bill {
 		a, ok := accounts[b.AccountID]
 		if !ok || b.Cost == 0 {
@@ -661,6 +687,11 @@ func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now
 			order = append(order, k)
 		}
 		costs[k] += b.Cost
+		dk := dayKey{k, tencentPortalDay(b.DS)}
+		if _, seen := dayCosts[dk]; !seen {
+			dayOrder = append(dayOrder, dk)
+		}
+		dayCosts[dk] += b.Cost
 	}
 	out := []tencentSourceRow{}
 	for _, k := range order {
@@ -677,7 +708,17 @@ func loadTencentPortalRows(platform string, s *portalWebSession, start, end, now
 			Cost:     costs[k],
 		})
 	}
-	return out, warnings, nil
+	// Days of an account × model the month leaves out (it nets to nothing)
+	// are left out too.
+	daily := []tencentUsageRow{}
+	for _, dk := range dayOrder {
+		if costs[dk.key] <= 0 {
+			continue
+		}
+		daily = append(daily, tencentUsageRow{Day: dk.day, Platform: platform,
+			Vendor: strings.ToLower(strings.TrimSpace(accounts[dk.id].Provider)), Model: dk.model, Cost: dayCosts[dk]})
+	}
+	return out, daily, warnings, nil
 }
 
 // loadTencentCCMaxRows reads every CC Max account's stored daily bills of the
@@ -927,9 +968,12 @@ func handleTencentSettingsGet(c *gin.Context) {
 }
 
 // registerTencentRoutes mounts /tencent/* on the authenticated api group,
-// super admin only (the X-API-Key service caller counts as super admin).
+// super admin only (the X-API-Key service caller counts as super admin),
+// except the usage report, which tencent_viewer reads too.
 func registerTencentRoutes(api *gin.RouterGroup) {
+	api.GET("/tencent/usage", requireRoleOrTencentViewer(minSuperAdminRole), handleTencentUsage)
 	g := api.Group("/tencent", requireRole(minSuperAdminRole))
+	g.POST("/usage/refresh", handleTencentUsageRefresh)
 	g.GET("/statement", handleTencentStatement)
 	g.POST("/statement/recompute", handleTencentStatementRecompute)
 	g.GET("/source-cache/settings", handleTencentSourceCacheSettingsGet)

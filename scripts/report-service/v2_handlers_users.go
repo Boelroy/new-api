@@ -515,6 +515,8 @@ func legacyV1RoleForLevel(level int) int {
 		return minCCMaxManagerRole
 	case LevelSupplierGynh:
 		return minSupplierGynhRole
+	case LevelTencentViewer:
+		return minTencentViewerRole
 	}
 	switch {
 	case level >= LevelSuperadmin:

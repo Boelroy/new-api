@@ -42,6 +42,7 @@ const (
 	RoleSupplierCCMax        = "supplier_ccmax"
 	RoleCCMaxManager         = "ccmax_manager"
 	RoleSupplierGynh         = "supplier_gynh"
+	RoleTencentViewer        = "tencent_viewer"
 	RoleTester               = "tester"
 	RoleUser                 = "user"
 )
@@ -61,6 +62,7 @@ const (
 	LevelStudioOperator       = 20
 	LevelTester               = 15
 	LevelSupplierGynh         = 12
+	LevelTencentViewer        = 11
 	LevelUser                 = 10
 )
 
@@ -717,6 +719,8 @@ func legacyLevelForRole(v1Role int) int {
 		return LevelCCMaxManager
 	case minSupplierGynhRole:
 		return LevelSupplierGynh
+	case minTencentViewerRole:
+		return LevelTencentViewer
 	case minStudioOperatorRole:
 		return LevelStudioOperator
 	case minTesterRole:

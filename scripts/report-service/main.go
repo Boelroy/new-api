@@ -81,6 +81,7 @@ const (
 	minSupplierCCMaxRole        = 8   // supplier_ccmax: CC Max (Claude OAuth) 上号 + own usage only
 	minCCMaxManagerRole         = 9   // ccmax_manager: views the CC Max accounts of assigned supplier_ccmax users
 	minSupplierGynhRole         = 11  // supplier_gynh: 供给台 (GYNH) key upload + own accounts only
+	minTencentViewerRole        = 12  // tencent_viewer: GET /api/tencent/usage only (tencent_usage.go); every other API is 403
 	minAdminRole                = 50  // admin; the main service's common.RoleAdminUser is 10
 	minSuperAdminRole           = 100 // common.RoleRootUser
 )
@@ -260,6 +261,13 @@ func authMiddleware(c *gin.Context) {
 					c.Abort()
 					return
 				}
+			}
+			// tencent_viewer is confined to its read-only report here, so a
+			// route gated only on "any signed-in user" never lets it in.
+			if role == minTencentViewerRole && !tencentViewerAllowed(c.Request.Method, c.Request.URL.Path) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+				c.Abort()
+				return
 			}
 			c.Set("role", role)
 			if userID > 0 {
@@ -2192,7 +2200,7 @@ func handleLogout(c *gin.Context) {
 func isValidRoleTier(role int) bool {
 	switch role {
 	case minUserRole, minStudioOperatorRole, minRemoteStudioOperatorRole,
-		minSupplierRole, minSupplierRole02, minSupplierCCMaxRole, minCCMaxManagerRole, minSupplierGynhRole, minTesterRole, minProjectAdminRole, minAdminRole, minSuperAdminRole:
+		minSupplierRole, minSupplierRole02, minSupplierCCMaxRole, minCCMaxManagerRole, minSupplierGynhRole, minTencentViewerRole, minTesterRole, minProjectAdminRole, minAdminRole, minSuperAdminRole:
 		return true
 	}
 	return false
