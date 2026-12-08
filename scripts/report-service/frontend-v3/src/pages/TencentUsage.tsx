@@ -1,5 +1,5 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Download } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Download } from 'lucide-react'
 import Layout from '../components/Layout'
 import { Badge, Button, Card, Input, Select } from '../components/ui'
 import { toast } from '../components/feedback'
@@ -12,7 +12,6 @@ import {
   type TencentUsageAmount,
   type TencentUsageGroup,
   type TencentUsageResponse,
-  type TencentUsageRow,
 } from '../api'
 
 // 腾讯一站 · 长河理想用量 — each Beijing day's original cost (before discounts) of
@@ -36,11 +35,11 @@ const SERIES_COLORS = ['var(--chart-1)', 'var(--chart-4)', 'var(--chart-3)', 'va
 
 const fmt = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-// Money shows an amount as U first, ¥ second.
+// Money shows an amount as $ first, ¥ second.
 function Money(props: { amount: TencentUsageAmount; className?: string }) {
   return (
     <span className={props.className}>
-      <span className="tnum">U {fmt(props.amount.usd)}</span>
+      <span className="tnum">$ {fmt(props.amount.usd)}</span>
       <span className="ml-1.5 text-muted-foreground tnum">¥{fmt(props.amount.rmb)}</span>
     </span>
   )
@@ -121,25 +120,17 @@ export default function TencentUsage() {
 
   const report = data && data.report.month === month ? data.report : null
   const groups = report ? (groupBy === 'platform' ? report.by_platform : report.by_vendor) : []
-  const platformLabels = useMemo(
-    () => Object.fromEntries((report?.by_platform ?? []).map((g) => [g.key, g.label])),
-    [report],
-  )
-
   function exportCSV() {
     if (!report) return
-    const fx = report.fx_rate
+    const lines = report.days.flatMap((day, i) =>
+      groups
+        .filter((g) => g.daily[i].rmb !== 0)
+        .map((g) => [day, g.label, g.daily[i].usd.toFixed(4), g.daily[i].rmb.toFixed(4)]),
+    )
     downloadCSV(
       `${USAGE_TITLE}_${report.month}.csv`,
-      ['日期', '来源平台', '模型厂商', '模型', '原始费用 USD', '原始费用 RMB'],
-      report.rows.map((r) => [
-        r.day,
-        platformLabels[r.platform] ?? r.platform,
-        r.vendor,
-        r.model,
-        fx > 0 ? (r.cost / fx).toFixed(4) : '',
-        r.cost.toFixed(4),
-      ]),
+      ['日期', groupBy === 'platform' ? '来源平台' : '模型厂商', '原始费用 USD', '原始费用 RMB'],
+      lines,
     )
   }
 
@@ -203,15 +194,12 @@ export default function TencentUsage() {
           </Card>
 
           <Card className="overflow-hidden p-0">
-            <div className="border-b border-border px-4 py-2.5 text-sm font-semibold">每日明细（点日期展开到模型）</div>
+            <div className="border-b border-border px-4 py-2.5 text-sm font-semibold">每日明细</div>
             <DailyTable
               days={report.days}
               groups={groups}
               dailyTotals={report.daily_totals}
               total={report.total}
-              rows={report.rows}
-              groupKey={(r) => (groupBy === 'platform' ? r.platform : r.vendor)}
-              fx={report.fx_rate}
             />
           </Card>
         </>
@@ -224,7 +212,7 @@ function SummaryCard(props: { title: string; amount: TencentUsageAmount }) {
   return (
     <Card className="space-y-1 p-4">
       <div className="text-xs text-muted-foreground">{props.title}</div>
-      <div className="text-lg font-semibold tnum">U {fmt(props.amount.usd)}</div>
+      <div className="text-lg font-semibold tnum">$ {fmt(props.amount.usd)}</div>
       <div className="text-xs text-muted-foreground tnum">¥{fmt(props.amount.rmb)}</div>
     </Card>
   )
@@ -255,7 +243,7 @@ function DailyChart(props: { days: string[]; groups: TencentUsageGroup[] }) {
                 y -= h
                 return h > 0 ? (
                   <rect key={g.key} x={x} y={y} width={barW} height={h} fill={SERIES_COLORS[gi % SERIES_COLORS.length]}>
-                    <title>{`${day} ${g.label}: U ${fmt(g.daily[i].usd)} / ¥${fmt(g.daily[i].rmb)}`}</title>
+                    <title>{`${day} ${g.label}: $ ${fmt(g.daily[i].usd)} / ¥${fmt(g.daily[i].rmb)}`}</title>
                   </rect>
                 ) : null
               })}
@@ -280,20 +268,14 @@ function DailyChart(props: { days: string[]; groups: TencentUsageGroup[] }) {
   )
 }
 
-// DailyTable lists each day's cost per group and in total; a day expands to
-// its models per group.
+// DailyTable lists each day's cost per group and in total.
 function DailyTable(props: {
   days: string[]
   groups: TencentUsageGroup[]
   dailyTotals: TencentUsageAmount[]
   total: TencentUsageAmount
-  rows: TencentUsageRow[]
-  groupKey: (r: TencentUsageRow) => string
-  fx: number
 }) {
-  const [open, setOpen] = useState<string | null>(null)
   const headers = ['日期', ...props.groups.map((g) => g.label), '当日合计']
-  const amount = (rmb: number): TencentUsageAmount => ({ rmb, usd: props.fx > 0 ? rmb / props.fx : 0 })
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-xs">
@@ -307,53 +289,19 @@ function DailyTable(props: {
           </tr>
         </thead>
         <tbody>
-          {props.days.map((day, i) => {
-            const expanded = open === day
-            const models = props.rows.filter((r) => r.day === day)
-            return (
-              <Fragment key={day}>
-                <tr className="border-t border-border">
-                  <td className="whitespace-nowrap px-3 py-1.5">
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 hover:underline disabled:no-underline"
-                      aria-expanded={expanded}
-                      disabled={models.length === 0}
-                      onClick={() => setOpen(expanded ? null : day)}
-                    >
-                      {models.length > 0 ? expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" /> : <span className="w-3" />}
-                      {day}
-                    </button>
-                  </td>
-                  {props.groups.map((g) => (
-                    <td key={g.key} className="whitespace-nowrap px-3 py-1.5">
-                      <Money amount={g.daily[i]} />
-                    </td>
-                  ))}
-                  <td className="whitespace-nowrap px-3 py-1.5 font-medium">
-                    <Money amount={props.dailyTotals[i]} />
-                  </td>
-                </tr>
-                {expanded &&
-                  props.groups.flatMap((g) =>
-                    models
-                      .filter((r) => props.groupKey(r) === g.key)
-                      .map((r) => (
-                        <tr key={`${g.key}|${r.platform}|${r.vendor}|${r.model}`} className="bg-muted/30 text-muted-foreground">
-                          <td className="px-3 py-1 pl-8">
-                            {g.label} · <span className="font-mono">{r.model}</span>
-                            {props.groupKey(r) === r.platform ? ` · ${r.vendor}` : ''}
-                          </td>
-                          <td colSpan={props.groups.length} />
-                          <td className="whitespace-nowrap px-3 py-1">
-                            <Money amount={amount(r.cost)} />
-                          </td>
-                        </tr>
-                      )),
-                  )}
-              </Fragment>
-            )
-          })}
+          {props.days.map((day, i) => (
+            <tr key={day} className="border-t border-border">
+              <td className="whitespace-nowrap px-3 py-1.5">{day}</td>
+              {props.groups.map((g) => (
+                <td key={g.key} className="whitespace-nowrap px-3 py-1.5">
+                  <Money amount={g.daily[i]} />
+                </td>
+              ))}
+              <td className="whitespace-nowrap px-3 py-1.5 font-medium">
+                <Money amount={props.dailyTotals[i]} />
+              </td>
+            </tr>
+          ))}
           <tr className="border-t border-border font-semibold">
             <td className="px-3 py-1.5">本月合计</td>
             {props.groups.map((g) => (
