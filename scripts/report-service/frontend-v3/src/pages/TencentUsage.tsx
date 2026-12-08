@@ -51,7 +51,7 @@ function beijingMinute(unix: number): string {
 
 export default function TencentUsage() {
   const [month, setMonth] = useState(thisBeijingMonth())
-  const [groupBy, setGroupBy] = useState<GroupBy>('platform')
+  const [groupBy, setGroupBy] = useState<GroupBy>('vendor')
   const [data, setData] = useState<TencentUsageResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)

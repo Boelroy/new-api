@@ -142,13 +142,16 @@ describe('长河理想用量 page', () => {
     const card = (title: string) => within(summary).getByText(title).parentElement!.textContent
     expect(card('本月合计')).toBe('本月合计$ 13.00¥91.00')
     expect(card('今日')).toBe('今日$ 1.00¥7.00')
-    expect(card('皮皮号池')).toBe('皮皮号池$ 1.00¥7.00')
+    expect(card('zhipu')).toBe('zhipu$ 11.00¥77.00')
 
+    // 默认按厂商
     const table = screen.getByRole('table')
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['日期', 'CCMax', '账号 1', '皮皮号池', '当日合计'])
-    await user.selectOptions(screen.getByLabelText('分组'), 'vendor')
+    expect(screen.getByLabelText('分组')).toHaveValue('vendor')
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['日期', 'ConfluxCC', 'zhipu', '当日合计'])
-    expect(within(summary).getByText('zhipu').parentElement!.textContent).toBe('zhipu$ 11.00¥77.00')
+    await user.selectOptions(screen.getByLabelText('分组'), 'platform')
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['日期', 'CCMax', '账号 1', '皮皮号池', '当日合计'])
+    expect(card('皮皮号池')).toBe('皮皮号池$ 1.00¥7.00')
+    await user.selectOptions(screen.getByLabelText('分组'), 'vendor')
 
     expect(within(table).queryByRole('button')).toBeNull()
     expect(within(table).queryByText('glm-5.3')).toBeNull()
