@@ -83,17 +83,18 @@ export const GROUPS: NavGroup[] = [
     ],
   },
   {
+    // tencent_viewer's only page, in a group of its own so nothing it sees
+    // says 腾讯; super admins open the same page under 腾讯一站.
+    title: '用量',
+    items: [{ to: '/tencent-usage', label: '长河理想用量', icon: ChartLine, allow: (r) => r === ROLE_TENCENT_VIEWER }],
+  },
+  {
     // 腾讯一站: unified accounts, monthly statements and their pushes across
     // 账号 1 / 账号 2 / CC Max. Every /api/tencent/* route is super admin,
-    // except the usage report, which tencent_viewer reads too (its only page).
+    // except the usage report, which tencent_viewer reads too.
     title: '腾讯一站',
     items: [
-      {
-        to: '/tencent-usage',
-        label: '腾讯用量',
-        icon: ChartLine,
-        allow: (r) => r >= ROLE_SUPER_ADMIN || r === ROLE_TENCENT_VIEWER,
-      },
+      { to: '/tencent-usage', label: '长河理想用量', icon: ChartLine, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-users', label: '用户', icon: UserPlus, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-statement', label: '月对账', icon: FileSpreadsheet, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-push', label: '推送', icon: Send, allow: (r) => r >= ROLE_SUPER_ADMIN },

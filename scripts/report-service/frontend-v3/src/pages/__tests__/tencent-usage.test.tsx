@@ -75,27 +75,28 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('tencent_viewer only reaches 腾讯用量', () => {
-  it('sees one nav item, 腾讯用量; super admins see it under 腾讯一站 with the rest', () => {
+describe('tencent_viewer only reaches 长河理想用量', () => {
+  it('sees one nav item, 长河理想用量, outside 腾讯一站; super admins see it under 腾讯一站 with the rest', () => {
     const viewer = visibleNav(ROLE_TENCENT_VIEWER)
-    expect(viewer.map((g) => [g.title, g.items.map((it) => it.to)])).toEqual([['腾讯一站', ['/tencent-usage']]])
+    expect(viewer.map((g) => [g.title, g.items.map((it) => it.to)])).toEqual([['用量', ['/tencent-usage']]])
     const admin = visibleNav(ROLE_SUPER_ADMIN).find((g) => g.title === '腾讯一站')!
     expect(admin.items.map((it) => it.to)).toEqual(['/tencent-usage', '/tencent-users', '/tencent-statement', '/tencent-push'])
   })
 
-  it('renders only the 腾讯用量 link in the sidebar', async () => {
+  it('renders only the 长河理想用量 link in the sidebar, with no 腾讯 in it', async () => {
     mockSession(ROLE_TENCENT_VIEWER)
     render(
       <MemoryRouter>
         <Sidebar collapsed={false} mobileOpen={false} onClose={() => {}} />
       </MemoryRouter>,
     )
-    await screen.findByRole('link', { name: '腾讯用量' })
+    await screen.findByRole('link', { name: '长河理想用量' })
     expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/tencent-usage'])
+    expect(document.body.textContent).not.toContain('腾讯')
   })
 
   it.each(['/', '/tencent-statement', '/tencent-users', '/remote-channels', '/ccmax', '/no-such-page'])(
-    'lands on 腾讯用量 from %s',
+    'lands on 长河理想用量 from %s, with no 腾讯 on the page or in the tab title',
     async (path) => {
       const calls = mockSession(ROLE_TENCENT_VIEWER)
       render(
@@ -103,7 +104,10 @@ describe('tencent_viewer only reaches 腾讯用量', () => {
           <App />
         </MemoryRouter>,
       )
-      expect(await screen.findByRole('heading', { name: '腾讯用量' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: '长河理想用量' })).toBeInTheDocument()
+      await screen.findByLabelText('汇总')
+      expect(document.body.textContent).not.toContain('腾讯')
+      expect(document.title).toBe('长河理想用量')
       expect(screen.queryByText('无访问权限')).not.toBeInTheDocument()
       // Only the session and the report are asked for; no refresh button.
       await waitFor(() => expect(calls.some((c) => c.startsWith('GET /api/tencent/usage'))).toBe(true))
@@ -125,7 +129,7 @@ describe('tencent_viewer only reaches 腾讯用量', () => {
   })
 })
 
-describe('腾讯用量 page', () => {
+describe('长河理想用量 page', () => {
   it('shows U before ¥, switches grouping, expands a day to its models and exports CSV', async () => {
     const user = userEvent.setup()
     mockSession(ROLE_TENCENT_VIEWER)
@@ -153,6 +157,8 @@ describe('腾讯用量 page', () => {
     await user.click(screen.getByRole('button', { name: /导出 CSV/ }))
     expect(created).toHaveLength(1)
     expect(click).toHaveBeenCalledOnce()
+    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('长河理想用量_2026-12.csv')
+    expect(document.body.textContent).not.toContain('腾讯')
     const csv = await new Promise<string>((resolve) => {
       const reader = new FileReader()
       reader.onload = () => resolve(String(reader.result))

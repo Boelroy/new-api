@@ -12,7 +12,7 @@ const ROLE_OPTIONS: { value: number; label: string }[] = [
   { value: ROLE_SUPPLIER_CCMAX, label: 'Supplier CC Max (CC Max 上号 + own usage only, v3)' },
   { value: ROLE_CCMAX_MANAGER, label: 'CC Max Manager (view assigned CC Max suppliers\' accounts, v3)' },
   { value: ROLE_SUPPLIER_GYNH, label: 'Supplier GYNH (供给台 key upload + own accounts only, v3)' },
-  { value: ROLE_TENCENT_VIEWER, label: '腾讯用量查看 (v3 腾讯用量 page only)' },
+  { value: ROLE_TENCENT_VIEWER, label: '长河理想用量查看 (v3 长河理想用量 page only)' },
   { value: ROLE_TESTER, label: 'Tester (Key Tester + Provider Testing only)' },
   { value: ROLE_PROJECT_ADMIN, label: 'Project Admin (Key Capacity + Key Tester only)' },
   { value: ROLE_ADMIN, label: 'Admin (no Profit / Provider Testing)' },

@@ -167,11 +167,11 @@ var builtinRoleSeeds = []builtinRoleSeed{
 		},
 	},
 	{
-		// 腾讯用量查看: reads the 腾讯用量 report (GET /api/tencent/usage) and
+		// 长河理想用量查看: reads the daily usage report (GET /api/tencent/usage) and
 		// nothing else; authMiddleware confines the V1 tier
 		// (minTencentViewerRole), so the role carries no V2 permission.
 		Name:        RoleTencentViewer,
-		DisplayName: "腾讯用量查看",
+		DisplayName: "长河理想用量查看",
 		Level:       LevelTencentViewer,
 	},
 	{

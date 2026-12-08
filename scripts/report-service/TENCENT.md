@@ -38,9 +38,9 @@ report-service 里给腾讯结算用的一站式页面（frontend-v3 `/tencent-u
 
 月对账卡片按厂商列出 G / L 合计（CC Max 的 ConfluxCC 一行和 CCMax 除数照旧），附 xlsx 下载链接。`/api/tencent/push-settings` 汇总对账推送、账号上号额度告警、CC Max 报表和运营日花费的配置，写入各自页面使用的同一 `report_config` 键。
 
-## 腾讯用量（每日）
+## 长河理想用量（每日，tencent_viewer）
 
 `GET /api/tencent/usage?month=YYYY-MM`（默认当月，`tencent_usage.go`）：所选月份每个北京时间自然日（当月到今天，历史月份到月末）的原始费用（折扣前，RMB；按系统汇率 `supplier_fx_rate` 另给 USD），按 来源平台（账号 1 / 账号 2 / CCMax）× 模型厂商 × 模型 统计，附按平台、按厂商的每日与月合计、每日总计、今日和整月总计。取数与月对账同口径（同一门户账单和 CC Max 日账单），所以同月加总等于月对账 G 列合计。数据源没有请求数 / token，只有费用。
 
 - 缓存：`rs_tencent_usage_cache`。leader 每分钟检查：当月超过 1 小时未算就重算；上月在次月 6 日结算前每小时重算，之后算过一次就不再动；从没算过的月份在第一次打开时后台计算。超管可 `POST /api/tencent/usage/refresh?month=` 手动重算。
-- 权限：超管，以及新角色 `tencent_viewer`（role 12，V2 显示名「腾讯用量查看」，level 11）。该角色在 `authMiddleware` 里被限制为只能调用 `GET /api/tencent/usage`、`GET /api/auth/me`、`GET /api/v2/me`，其余 `/api` 一律 403。
+- 权限：超管，以及新角色 `tencent_viewer`（role 12，V2 显示名「长河理想用量查看」，level 11）。该角色在 `authMiddleware` 里被限制为只能调用 `GET /api/tencent/usage`、`GET /api/auth/me`、`GET /api/v2/me`，其余 `/api` 一律 403。该角色看到的页面（v3 `/tencent-usage`）叫「长河理想用量」，页面、导航、浏览器标题和 CSV 文件名都不出现「腾讯」。

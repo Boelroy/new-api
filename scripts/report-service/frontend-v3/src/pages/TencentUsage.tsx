@@ -15,12 +15,16 @@ import {
   type TencentUsageRow,
 } from '../api'
 
-// 腾讯一站 · 腾讯用量 — each Beijing day's original cost (before discounts) of
+// 腾讯一站 · 长河理想用量 — each Beijing day's original cost (before discounts) of
 // the month across 账号 1 / 账号 2 / CCMax, grouped by platform or by vendor
 // (the statement's column C), from the server's cache (refreshed hourly).
 // Amounts lead with U (USD at the system fx rate), then ¥. The sources carry
 // no request or token counts, so only cost is shown. tencent_viewer sees this
-// page and nothing else; super admins can also recompute a month.
+// page and nothing else, so nothing it shows says 腾讯 (title, labels, CSV
+// name); super admins can also recompute a month.
+
+// USAGE_TITLE names the page everywhere it is shown, including the browser tab.
+export const USAGE_TITLE = '长河理想用量'
 
 type GroupBy = 'platform' | 'vendor'
 
@@ -58,6 +62,13 @@ export default function TencentUsage() {
   useEffect(() => {
     if (role === null) void loadRole().then(setRole)
   }, [role])
+  useEffect(() => {
+    const prev = document.title
+    document.title = USAGE_TITLE
+    return () => {
+      document.title = prev
+    }
+  }, [])
 
   const load = useCallback(async () => {
     if (!validMonth) return
@@ -119,7 +130,7 @@ export default function TencentUsage() {
     if (!report) return
     const fx = report.fx_rate
     downloadCSV(
-      `tencent-usage_${report.month}.csv`,
+      `${USAGE_TITLE}_${report.month}.csv`,
       ['日期', '来源平台', '模型厂商', '模型', '原始费用 USD', '原始费用 RMB'],
       report.rows.map((r) => [
         r.day,
@@ -133,7 +144,7 @@ export default function TencentUsage() {
   }
 
   return (
-    <Layout title="腾讯用量" subtitle="账号 1、账号 2、CCMax 每日原始费用（折扣前，北京时间按天）">
+    <Layout title={USAGE_TITLE} subtitle="账号 1、账号 2、CCMax 每日原始费用（折扣前，北京时间按天）">
       <Card className="mb-4 flex flex-wrap items-end gap-3 p-4">
         <label className="space-y-1.5">
           <span className="text-xs font-medium text-muted-foreground">月份</span>
