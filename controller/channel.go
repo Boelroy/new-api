@@ -23,6 +23,8 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
@@ -756,6 +758,17 @@ func AddChannel(c *gin.Context) {
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+
+	// New OpenAI channels pass service_tier through unless the request says otherwise.
+	if addChannelRequest.Channel.Type == constant.ChannelTypeOpenAI &&
+		!gjson.Get(addChannelRequest.Channel.OtherSettings, "allow_service_tier").Exists() {
+		settings, err := sjson.Set(addChannelRequest.Channel.OtherSettings, "allow_service_tier", true)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		addChannelRequest.Channel.OtherSettings = settings
 	}
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
