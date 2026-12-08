@@ -14,14 +14,20 @@ import GynhUsage from './pages/GynhUsage'
 import TencentUsers from './pages/TencentUsers'
 import TencentStatement from './pages/TencentStatement'
 import TencentPush from './pages/TencentPush'
-import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH } from './api'
+import TencentUsage from './pages/TencentUsage'
+import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_TENCENT_VIEWER } from './api'
 import { getCachedRole, loadRole } from './auth'
 import { APP_BASE } from './basePath'
 import { Toaster, ConfirmHost, PromptHost } from './components/feedback'
 
+// TENCENT_USAGE_PATH is the only page of the tencent_viewer role: it lands
+// there and every other route sends it back.
+const TENCENT_USAGE_PATH = '/tencent-usage'
+
 // RoleGate guards a page. While the role is being fetched it renders null so we
 // don't flash protected content; on denial it renders a small no-access screen
-// (v3 currently exposes a single page, so there's no better landing target).
+// (v3 currently exposes a single page, so there's no better landing target),
+// except for tencent_viewer, which goes back to its page.
 function RoleGate({ allow, children }: { allow: (role: number) => boolean; children: ReactElement }) {
   const [role, setRole] = useState<number | null>(getCachedRole())
   useEffect(() => {
@@ -29,8 +35,9 @@ function RoleGate({ allow, children }: { allow: (role: number) => boolean; child
     void loadRole().then(setRole)
   }, [role])
   if (role === null) return null
-  if (!allow(role)) return <NoAccess />
-  return children
+  if (allow(role)) return children
+  if (role === ROLE_TENCENT_VIEWER) return <Navigate to={TENCENT_USAGE_PATH} replace />
+  return <NoAccess />
 }
 
 // DefaultLanding picks a home route from the caller's role so a supplier_02
@@ -52,6 +59,9 @@ function DefaultLanding() {
   }
   if (role === ROLE_SUPPLIER_GYNH) {
     return <Navigate to="/gynh" replace />
+  }
+  if (role === ROLE_TENCENT_VIEWER) {
+    return <Navigate to={TENCENT_USAGE_PATH} replace />
   }
   return <Navigate to="/remote-channels" replace />
 }
@@ -177,6 +187,14 @@ export default function App() {
           element={
             <RoleGate allow={(r) => r >= ROLE_SUPER_ADMIN}>
               <TencentPush />
+            </RoleGate>
+          }
+        />
+        <Route
+          path={TENCENT_USAGE_PATH}
+          element={
+            <RoleGate allow={(r) => r >= ROLE_SUPER_ADMIN || r === ROLE_TENCENT_VIEWER}>
+              <TencentUsage />
             </RoleGate>
           }
         />

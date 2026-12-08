@@ -856,6 +856,9 @@ export const ROLE_SUPPLIER_CCMAX = 8
 export const ROLE_CCMAX_MANAGER = 9
 // supplier_gynh: 供给台 (GYNH) key upload + own accounts only (v3 /gynh).
 export const ROLE_SUPPLIER_GYNH = 11
+// tencent_viewer (腾讯用量查看): reads the 腾讯用量 report (v3 /tencent-usage)
+// and nothing else.
+export const ROLE_TENCENT_VIEWER = 12
 // Admin is 50 (the main service uses 10); 11-49 are horizontal roles.
 export const ROLE_ADMIN = 50
 export const ROLE_SUPER_ADMIN = 100

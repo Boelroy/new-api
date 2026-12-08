@@ -568,6 +568,9 @@ export const ROLE_SUPPLIER_CCMAX = 8
 export const ROLE_CCMAX_MANAGER = 9
 // supplier_gynh: 供给台 (GYNH) key upload + own accounts only (v3 /gynh).
 export const ROLE_SUPPLIER_GYNH = 11
+// tencent_viewer (腾讯用量查看): reads the 腾讯用量 report (v3 /tencent-usage)
+// and nothing else; the server answers 403 to every other API.
+export const ROLE_TENCENT_VIEWER = 12
 // Admin is 50 (the main service uses 10); 11-49 are horizontal roles.
 export const ROLE_ADMIN = 50
 export const ROLE_SUPER_ADMIN = 100
@@ -2557,6 +2560,17 @@ export const api = {
       body: JSON.stringify({ month, config }),
     }),
 
+  // A month's (YYYY-MM, default this Beijing month) daily original cost per
+  // platform / vendor / model, from the cache; super admin or tencent_viewer.
+  tencentUsage: (month: string) => request<TencentUsageResponse>(`/api/tencent/usage?month=${encodeURIComponent(month)}`),
+
+  // Recomputes the month's usage in the background (202, super admin).
+  refreshTencentUsage: (month: string) =>
+    request<{ month: string; computing: boolean; started: boolean; computed_at: number }>(
+      `/api/tencent/usage/refresh?month=${encodeURIComponent(month)}`,
+      { method: 'POST' },
+    ),
+
   // Whether the 账号 1 / 账号 2 portal logins are set up, and 账号 2's label.
   tencentSettings: () => request<TencentSettings>('/api/tencent/settings'),
 
@@ -3082,6 +3096,47 @@ export type TencentStatementPreview = {
   computing: boolean
   // Why the last computation failed (the previous data stays).
   cache_error?: string
+}
+
+// One Beijing day's original cost (RMB, before discounts) of a platform's
+// vendor and model.
+export type TencentUsageRow = {
+  day: string
+  platform: TencentPlatform
+  vendor: string
+  model: string
+  cost: number
+}
+
+// A cost in RMB and in USD at the report's fx rate.
+export type TencentUsageAmount = { rmb: number; usd: number }
+
+// A platform's or vendor's month total and its daily costs (aligned with days).
+export type TencentUsageGroup = {
+  key: string
+  label: string
+  total: TencentUsageAmount
+  daily: TencentUsageAmount[]
+}
+
+export type TencentUsageReport = {
+  month: string
+  days: string[] // the 1st to today, or the whole month once it is over
+  rows: TencentUsageRow[]
+  by_platform: TencentUsageGroup[]
+  by_vendor: TencentUsageGroup[]
+  daily_totals: TencentUsageAmount[]
+  total: TencentUsageAmount
+  today: TencentUsageAmount | null // null unless the month is the current one
+  fx_rate: number
+}
+
+export type TencentUsageResponse = {
+  report: TencentUsageReport
+  warnings: string[]
+  computed_at: number // 0 = never computed yet
+  computing: boolean
+  cache_error: string
 }
 
 export type TencentRecomputeResponse = {

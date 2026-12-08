@@ -26,3 +26,9 @@ export async function loadRole(): Promise<number> {
 export function getCachedRole(): number | null {
   return cachedRole
 }
+
+// resetRoleCache forgets the role so the next loadRole asks the server again
+// (tests switch sessions with it).
+export function resetRoleCache() {
+  cachedRole = null
+}

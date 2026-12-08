@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
-import { Radio, Upload, BarChart3, ScrollText, KeyRound, BadgeCheck, Users, CalendarDays, PackagePlus, UserPlus, FileSpreadsheet, Send, type LucideIcon } from 'lucide-react'
-import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH } from '../api'
+import { Radio, Upload, BarChart3, ScrollText, KeyRound, BadgeCheck, Users, CalendarDays, PackagePlus, UserPlus, FileSpreadsheet, Send, ChartLine, type LucideIcon } from 'lucide-react'
+import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_TENCENT_VIEWER } from '../api'
 import { getCachedRole, loadRole } from '../auth'
 import { cx } from './ui'
 
@@ -16,7 +16,7 @@ type NavGroup = { title: string; items: NavItem[] }
 
 // First migration wave: only the Remote NewAPI page lives in v3. New groups /
 // items slot in here as pages are ported over from the v1 frontend.
-const GROUPS: NavGroup[] = [
+export const GROUPS: NavGroup[] = [
   {
     title: '渠道',
     items: [
@@ -84,9 +84,16 @@ const GROUPS: NavGroup[] = [
   },
   {
     // 腾讯一站: unified accounts, monthly statements and their pushes across
-    // 3P / CC Max / New API Proxy. Every /api/tencent/* route is super admin.
+    // 账号 1 / 账号 2 / CC Max. Every /api/tencent/* route is super admin,
+    // except the usage report, which tencent_viewer reads too (its only page).
     title: '腾讯一站',
     items: [
+      {
+        to: '/tencent-usage',
+        label: '腾讯用量',
+        icon: ChartLine,
+        allow: (r) => r >= ROLE_SUPER_ADMIN || r === ROLE_TENCENT_VIEWER,
+      },
       { to: '/tencent-users', label: '用户', icon: UserPlus, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-statement', label: '月对账', icon: FileSpreadsheet, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-push', label: '推送', icon: Send, allow: (r) => r >= ROLE_SUPER_ADMIN },
@@ -111,6 +118,12 @@ const GROUPS: NavGroup[] = [
   },
 ]
 
+// visibleNav is the nav a role sees: the items it may open, in groups that
+// keep at least one.
+export function visibleNav(role: number): NavGroup[] {
+  return GROUPS.map((g) => ({ ...g, items: g.items.filter((it) => it.allow(role)) })).filter((g) => g.items.length > 0)
+}
+
 type Props = {
   collapsed: boolean
   mobileOpen: boolean
@@ -124,10 +137,7 @@ export default function Sidebar(props: Props) {
     void loadRole().then(setRole)
   }, [role])
 
-  const visibleGroups: NavGroup[] =
-    role === null
-      ? []
-      : GROUPS.map((g) => ({ ...g, items: g.items.filter((it) => it.allow(role)) })).filter((g) => g.items.length > 0)
+  const visibleGroups = role === null ? [] : visibleNav(role)
 
   // Desktop: floating card that collapses to an icon rail. Mobile: always the
   // full expanded nav inside an off-canvas drawer.

@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Layout from '../components/Layout'
+import { downloadCSV } from '../lib/csv'
 import { Button, Card, Input, Select, cx } from '../components/ui'
 import { confirmDialog, toast } from '../components/feedback'
 import {
@@ -17,21 +18,6 @@ import { getCachedRole } from '../auth'
 // toggle them. Zero bills never show. Picking a party shows its per-day totals
 // and, below, each day's bills per account. Amounts lead with U (USD).
 
-// downloadCSV saves rows as a UTF-8 CSV (with BOM so Excel doesn't garble it).
-function downloadCSV(filename: string, header: string[], rows: unknown[][]) {
-  const escape = (v: unknown) => {
-    const s = v == null ? '' : String(v)
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
-  }
-  const csv = [header, ...rows].map((r) => r.map(escape).join(',')).join('\n')
-  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
 
 export default function CCMaxSettlement() {
   const [data, setData] = useState<SettlementData | null>(null)
