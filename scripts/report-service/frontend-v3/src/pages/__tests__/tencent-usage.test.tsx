@@ -79,7 +79,7 @@ describe('tencent_viewer only reaches 长河理想用量', () => {
   it('sees one nav item, 长河理想用量, outside 腾讯一站; super admins see it under 腾讯一站 with the rest', () => {
     const viewer = visibleNav(ROLE_TENCENT_VIEWER)
     expect(viewer.map((g) => [g.title, g.items.map((it) => it.to)])).toEqual([['用量', ['/tencent-usage']]])
-    const admin = visibleNav(ROLE_SUPER_ADMIN).find((g) => g.title === '腾讯一站')!
+    const admin = visibleNav(ROLE_SUPER_ADMIN).find((g) => g.title === '长河理想')!
     expect(admin.items.map((it) => it.to)).toEqual(['/tencent-usage', '/tencent-users', '/tencent-statement', '/tencent-push'])
   })
 
