@@ -22,6 +22,7 @@ import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
+  CHANNEL_TYPE_OPENAI,
   CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
@@ -429,6 +430,14 @@ export type ChannelFormValues = z.infer<typeof channelFormSchema>
 // Default Form Values
 // ============================================================================
 
+/**
+ * service_tier passthrough a newly created channel starts with: on for OpenAI
+ * channels (gpt billing expressions price service_tier), off for every other type.
+ */
+export function getCreateAllowServiceTierDefault(type: number): boolean {
+  return type === CHANNEL_TYPE_OPENAI
+}
+
 export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   name: '',
   type: 1,
@@ -476,7 +485,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   aws_api_type: 'invoke_model',
   azure_responses_version: '',
   // Field passthrough controls
-  allow_service_tier: false,
+  allow_service_tier: getCreateAllowServiceTierDefault(CHANNEL_TYPE_OPENAI),
   disable_store: false,
   allow_safety_identifier: false,
   allow_include_obfuscation: false,

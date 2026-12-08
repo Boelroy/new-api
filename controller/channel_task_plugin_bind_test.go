@@ -230,3 +230,77 @@ export function parseTaskResult() { return {}; }
 	assert.Contains(t, copyChannel(2, common.RoleAdminUser).Body.String(), "task plugin channels require the task_plugin.bind permission")
 	assert.Contains(t, copyChannel(1, common.RoleRootUser).Body.String(), `"success":true`)
 }
+
+func TestAddChannelDefaultsOpenAIAllowServiceTier(t *testing.T) {
+	tests := []struct {
+		name     string
+		mode     string
+		typ      int
+		settings string
+		want     map[string]any
+	}{
+		{name: "openai without settings", mode: "single", typ: constant.ChannelTypeOpenAI, settings: "", want: map[string]any{"allow_service_tier": true}},
+		{name: "openai keeps other keys", mode: "batch", typ: constant.ChannelTypeOpenAI, settings: `{"proxy":"socks5://127.0.0.1:1080"}`, want: map[string]any{"proxy": "socks5://127.0.0.1:1080", "allow_service_tier": true}},
+		{name: "openai explicit false", mode: "multi_to_single", typ: constant.ChannelTypeOpenAI, settings: `{"allow_service_tier":false}`, want: map[string]any{"allow_service_tier": false}},
+		{name: "claude untouched", mode: "single", typ: constant.ChannelTypeAnthropic, settings: `{"proxy":"socks5://127.0.0.1:1080"}`, want: map[string]any{"proxy": "socks5://127.0.0.1:1080"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupTaskPluginBindChannelTest(t)
+			channel := map[string]any{"type": tt.typ, "name": "c", "key": "sk-1\nsk-2", "models": "gpt", "group": "default"}
+			if tt.settings != "" {
+				channel["settings"] = tt.settings
+			}
+			body, err := common.Marshal(map[string]any{"mode": tt.mode, "channel": channel})
+			require.NoError(t, err)
+
+			recorder := postAddChannel(t, 1, common.RoleRootUser, string(body))
+			require.Contains(t, recorder.Body.String(), `"success":true`)
+
+			var saved []model.Channel
+			require.NoError(t, model.DB.Find(&saved).Error)
+			require.NotEmpty(t, saved)
+			for _, ch := range saved {
+				got := map[string]any{}
+				if ch.OtherSettings != "" {
+					require.NoError(t, common.UnmarshalJsonStr(ch.OtherSettings, &got))
+				}
+				assert.Equal(t, tt.want, got)
+			}
+		})
+	}
+}
+
+func TestUpdateChannelDoesNotDefaultAllowServiceTier(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	channel := model.Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Status:        common.ChannelStatusEnabled,
+		Name:          "existing-openai",
+		Models:        "gpt",
+		Group:         "default",
+		Key:           "sk",
+		OtherSettings: `{"proxy":"socks5://127.0.0.1:1080"}`,
+	}
+	require.NoError(t, channel.Insert())
+
+	payload := fmt.Sprintf(
+		`{"id":%d,"type":1,"name":"existing-openai","key":"sk","models":"gpt","group":"default","settings":"{\"proxy\":\"socks5://127.0.0.1:1080\"}"}`,
+		channel.Id,
+	)
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Set("id", 1)
+	context.Set("role", common.RoleRootUser)
+	context.Request = httptest.NewRequest(http.MethodPut, "/api/channel", strings.NewReader(payload))
+	context.Request.Header.Set("Content-Type", "application/json")
+	UpdateChannel(context)
+	require.Contains(t, recorder.Body.String(), `"success":true`)
+
+	saved, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	got := map[string]any{}
+	require.NoError(t, common.UnmarshalJsonStr(saved.OtherSettings, &got))
+	assert.Equal(t, map[string]any{"proxy": "socks5://127.0.0.1:1080"}, got)
+}
