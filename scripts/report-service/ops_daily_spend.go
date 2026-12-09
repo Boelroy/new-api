@@ -4,8 +4,8 @@ package main
 // previous UTC+8 day's spend in USD —
 //
 //   - 主站: local new-api usage from report_daily_agg, by studio;
-//   - remote: each remote newapi profile's used-quota growth between the
-//     snapshot captures at the day's two midnights;
+//   - remote: each remote newapi profile's consumption-log quota for the
+//     day, from its GET /api/log/stat;
 //   - 第三方: 账号上号 portal bills (RMB), CC Max daily bills (RMB, list
 //     price) and the KHub overview (USD).
 //
@@ -113,42 +113,71 @@ func opsMainSiteSpend(ctx context.Context, start, end time.Time) ([]opsSpendItem
 	return items, requests, rows.Err()
 }
 
-// opsRemoteSpend is each profile's used-quota growth between the last
-// snapshot captures at or before the day's two midnights (see
-// handleBillingRemoteTagUsage); snapshots run every ~15 min.
-func opsRemoteSpend(ctx context.Context, start, end time.Time) ([]opsSpendItem, error) {
+// opsRemoteSpend asks each remote newapi profile mirrored during the day for
+// its consumption logs' quota over [start, end) (GET /api/log/stat, type 2).
+// Snapshot diffs are not used: a time-budgeted or filtered channel walk writes
+// a partial snapshot, and a channel missing from the earlier one would count
+// its whole history. A profile the remote fails for becomes a note.
+func opsRemoteSpend(ctx context.Context, start, end time.Time) ([]opsSpendItem, []string, error) {
 	rows, err := db.QueryContext(ctx, `
-		WITH b AS (
-		  SELECT p.id, p.name,
-		         (SELECT MAX(captured_at) FROM remote_channel_snapshot WHERE profile_id = p.id AND captured_at <= $1) AS cap_from,
-		         (SELECT MAX(captured_at) FROM remote_channel_snapshot WHERE profile_id = p.id AND captured_at <= $2) AS cap_to
-		  FROM remote_newapi_profile p
-		)
-		SELECT b.name, SUM(GREATEST(t.used_quota - COALESCE(f.used_quota, 0), 0))::bigint
-		FROM b
-		JOIN remote_channel_snapshot t ON t.profile_id = b.id AND t.captured_at = b.cap_to
-		LEFT JOIN remote_channel_snapshot f ON f.profile_id = b.id AND f.captured_at = b.cap_from AND f.remote_channel_id = t.remote_channel_id
-		WHERE b.cap_from IS NOT NULL AND b.cap_to > b.cap_from
-		GROUP BY 1 ORDER BY 2 DESC`, start.Unix(), end.Unix())
+		SELECT p.id, p.name FROM remote_newapi_profile p
+		 WHERE EXISTS (SELECT 1 FROM remote_channel_snapshot s
+		                WHERE s.profile_id = p.id AND s.captured_at >= $1 AND s.captured_at <= $2)
+		 ORDER BY p.id`, start.Unix(), end.Unix())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer rows.Close()
-	var items []opsSpendItem
+	type profile struct {
+		id   int64
+		name string
+	}
+	var profiles []profile
 	for rows.Next() {
-		var name string
-		var quota int64
-		if err := rows.Scan(&name, &quota); err != nil {
-			return nil, err
+		var p profile
+		if err := rows.Scan(&p.id, &p.name); err != nil {
+			rows.Close()
+			return nil, nil, err
 		}
-		if quota > 0 {
-			items = append(items, opsSpendItem{name: name, usd: float64(quota) / quotaPerUnit})
+		profiles = append(profiles, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	var items []opsSpendItem
+	var notes []string
+	for _, p := range profiles {
+		host, userID, token, err := loadRemoteProfileByID(p.id)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("%s 获取失败：%v", p.name, err))
+			continue
+		}
+		q := url.Values{}
+		q.Set("type", "2")
+		q.Set("start_timestamp", strconv.FormatInt(start.Unix(), 10))
+		q.Set("end_timestamp", strconv.FormatInt(end.Unix()-1, 10))
+		statCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		data, err := remoteDoJSON(statCtx, http.MethodGet, host, "/api/log/stat", token, userID, q, nil)
+		cancel()
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("%s 获取失败：%v", p.name, err))
+			continue
+		}
+		var stat struct {
+			Quota int64 `json:"quota"`
+		}
+		if err := json.Unmarshal(data, &stat); err != nil {
+			notes = append(notes, fmt.Sprintf("%s 获取失败：decode: %v", p.name, err))
+			continue
+		}
+		if stat.Quota > 0 {
+			items = append(items, opsSpendItem{name: p.name, usd: float64(stat.Quota) / quotaPerUnit})
 		}
 	}
-	return items, rows.Err()
+	return items, notes, nil
 }
 
-// opsThirdPartySpend returns one item per third-party system plus a note line
 // for each system that could not be read.
 func opsThirdPartySpend(ctx context.Context, day string, start, end time.Time) ([]opsSpendItem, []string) {
 	fx := supplierFxRate()
@@ -254,11 +283,14 @@ func buildOpsDailySpend(ctx context.Context, day string) (string, string, error)
 	sec, total := opsSpendSection("主站", mainSite, fmt.Sprintf(" · %d 次请求", requests))
 	sections, grand = append(sections, sec), grand+total
 
-	remote, err := opsRemoteSpend(ctx, start, end)
+	remote, remoteNotes, err := opsRemoteSpend(ctx, start, end)
 	if err != nil {
 		return "", "", fmt.Errorf("remote: %w", err)
 	}
 	sec, total = opsSpendSection("Remote", remote, "")
+	for _, n := range remoteNotes {
+		sec += "  " + n + "\n"
+	}
 	sections, grand = append(sections, sec), grand+total
 
 	third, notes := opsThirdPartySpend(ctx, day, start, end)
