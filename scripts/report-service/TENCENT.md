@@ -44,3 +44,19 @@ report-service 里给腾讯结算用的一站式页面（frontend-v3 `/tencent-u
 
 - 缓存：`rs_tencent_usage_cache`。leader 每分钟检查：当月超过 1 小时未算就重算；上月在次月 6 日结算前每小时重算，之后算过一次就不再动；从没算过的月份在第一次打开时后台计算。超管可 `POST /api/tencent/usage/refresh?month=` 手动重算。
 - 权限：超管，以及新角色 `tencent_viewer`（role 12，V2 显示名「长河理想用量查看」，level 11）。该角色在 `authMiddleware` 里被限制为只能调用 `GET /api/tencent/usage`、`GET /api/auth/me`、`GET /api/v2/me`，其余 `/api` 一律 403。该角色看到的页面（v3 `/tencent-usage`）叫「长河理想用量」，页面、导航、浏览器标题和 CSV 文件名都不出现「腾讯」。
+
+## 成本、折扣与利润数据（`tencent_profit.go`）
+
+- 号成本：`rs_tencent_account_cost`（platform + account_id，`unit_price_cny` = 每 1 USD 原价用量对应的人民币成本，口径同 `remote_channel_meta.unit_price_cny`）。成本 USD = 原价 USD × unit_price_cny ÷ 系统汇率（`supplier_fx_rate`）。号 = 账号 1 / 账号 2 的门户账号 id、CCMax 的 remote_account_id。
+- 渠道折扣：`rs_tencent_channel_discount`（vendor + effective_date），USD→USD 乘数，收入 USD = 原价 USD × 当天生效的折扣；某天没有设置时沿用最近一个 ≤ 当天的值，第一条之前的日子算缺折扣。渠道 = 用量日报 / 月对账的厂商（C 列）。
+- 缺成本的号、缺折扣的日子按 0 计入，并在接口与页面上单独列出。
+- 用量缓存 `rs_tencent_usage_cache` 现按号存每日原价（`version` = 2）；旧版缓存会被当作未计算并自动重算。月对账结果不受影响。
+- 接口（超管 / X-API-Key）：`GET /api/tencent/profit?from=YYYY-MM-DD&to=YYYY-MM-DD`（默认本月 1 日到今天，最多 93 天）返回每日、按来源 / 渠道 / 号的 used / cost / revenue / profit USD 与利润率，以及 `missing_cost`、`missing_discount`、`warnings`（某月还在计算时 `computing` = true）；`GET /api/tencent/costs?month=`、`PUT /api/tencent/costs`（批量，`unit_price_cny: null` 清除）、`PUT /api/tencent/discounts`、`DELETE /api/tencent/discounts?vendor=&effective_date=`。
+- 页面：v3 `/tencent-costs`「腾讯一站 · 成本与折扣」。
+
+## 利润报表接入（prod，`tencent_remote_profit.go`）
+
+- prod 的利润报表（`/api/profit/daily`，v1 前端 Profit 页）通过 HTTP 调 dev 的 `GET /api/tencent/profit?from=&to=`，带 `X-API-Key`；超过 90 天的区间分段请求，整体 20 秒超时。
+- 配置：超管在 Settings → General 的「利润报表 · 腾讯一站」卡片填 dev 地址和 dev 的 REPORT_API_KEY（`report_config`：`tencent_remote_base_url`、`tencent_remote_api_key_enc`，key 加密保存，接口只返回是否已设置）。接口 `GET/PUT /api/profit/tencent-remote`（仅利润报表启用时挂载）。
+- 汇总：「腾讯一站 毛利」分区按渠道 / 号列出 used / cost / revenue / profit / 毛利率（毛利率 = 毛利 ÷ 用量，与报表其他部分一致），每日数字并入每日明细与顶部合计，by_tag 多一个 `腾讯一站`（source `tencent`）。成本直接用 dev 返回的成本 USD，prod 不再换汇。日期按 dev 的北京日，直接按日期字符串并入。
+- 降级：未配置时不出分区；dev 报错、key 错或超时时分区只显示错误，不计入合计，其余报表照常。

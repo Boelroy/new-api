@@ -24,6 +24,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,14 +35,23 @@ import (
 // leader refreshes it.
 const tencentUsageStale = time.Hour
 
+// tencentUsageCacheVersion is the shape of the cached rows: 1 = per day ×
+// platform × vendor × model, 2 = also per account (the profit report prices
+// each account, tencent_profit.go). A cache of another version reads as
+// never computed, so it is recomputed.
+const tencentUsageCacheVersion = 2
+
 // tencentUsageRow is one Beijing day's original cost (RMB) of a platform's
-// vendor and model.
+// vendor and model, on one account (the portal account id, or the CC Max
+// account's remote id). The usage page drops the account.
 type tencentUsageRow struct {
-	Day      string  `json:"day"` // YYYY-MM-DD, Beijing
-	Platform string  `json:"platform"`
-	Vendor   string  `json:"vendor"`
-	Model    string  `json:"model"`
-	Cost     float64 `json:"cost"`
+	Day         string  `json:"day"` // YYYY-MM-DD, Beijing
+	Platform    string  `json:"platform"`
+	Vendor      string  `json:"vendor"`
+	Model       string  `json:"model"`
+	Account     string  `json:"account,omitempty"`
+	AccountName string  `json:"account_name,omitempty"`
+	Cost        float64 `json:"cost"`
 }
 
 // tencentPortalDay normalizes a portal bill day (ds_text, 2026-10-15 or
@@ -55,60 +65,71 @@ func tencentPortalDay(ds string) string {
 }
 
 // loadTencentCCMaxDaily reads every CC Max account's stored bills of the
-// Beijing month per day and model, as loadTencentCCMaxRows bills the month:
-// a day's cost not stored per model counts under tencentCCMaxFallbackModel.
+// Beijing month per day, account and model, as loadTencentCCMaxRows bills
+// the month: an account's day cost not stored per model counts under
+// tencentCCMaxFallbackModel.
 func loadTencentCCMaxDaily(start, end time.Time) ([]tencentUsageRow, error) {
 	from, to := start.Format("2006-01-02"), end.Format("2006-01-02")
-	totals := map[string]int64{}
+	type dayAccount struct {
+		day     string
+		account int64
+	}
+	totals := map[dayAccount]int64{}
+	names := map[int64]string{}
 	rows, err := db.Query(`
-		SELECT to_char(b.ds, 'YYYY-MM-DD'), SUM(b.cost_micro)::bigint
+		SELECT to_char(b.ds, 'YYYY-MM-DD'), b.remote_account_id, COALESCE(NULLIF(MAX(a.alias), ''), MAX(a.account)), SUM(b.cost_micro)::bigint
 		  FROM rs_ccmax_daily_bill b
 		  JOIN rs_ccmax_account a ON a.remote_account_id = b.remote_account_id
 		 WHERE b.ds >= $1::date AND b.ds < $2::date
-		 GROUP BY 1`, from, to)
+		 GROUP BY 1, 2`, from, to)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var day string
+		var k dayAccount
+		var name string
 		var micro int64
-		if err := rows.Scan(&day, &micro); err != nil {
+		if err := rows.Scan(&k.day, &k.account, &name, &micro); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		totals[day] = micro
+		totals[k] = micro
+		names[k.account] = name
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	rows, err = db.Query(`
-		SELECT to_char(m.ds, 'YYYY-MM-DD'), m.model, SUM(m.cost_micro)::bigint
+		SELECT to_char(m.ds, 'YYYY-MM-DD'), m.remote_account_id, COALESCE(NULLIF(MAX(a.alias), ''), MAX(a.account)), m.model, SUM(m.cost_micro)::bigint
 		  FROM rs_ccmax_daily_bill_model m
 		  JOIN rs_ccmax_account a ON a.remote_account_id = m.remote_account_id
 		 WHERE m.ds >= $1::date AND m.ds < $2::date AND m.model <> ''
-		 GROUP BY 1, 2 HAVING SUM(m.cost_micro) > 0 ORDER BY 1, 2`, from, to)
+		 GROUP BY 1, 2, 4 HAVING SUM(m.cost_micro) > 0 ORDER BY 1, 2, 4`, from, to)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []tencentUsageRow{}
-	modelMicro := map[string]int64{}
+	modelMicro := map[dayAccount]int64{}
 	for rows.Next() {
-		var day, model string
+		var k dayAccount
+		var name, model string
 		var micro int64
-		if err := rows.Scan(&day, &model, &micro); err != nil {
+		if err := rows.Scan(&k.day, &k.account, &name, &model, &micro); err != nil {
 			return nil, err
 		}
-		modelMicro[day] += micro
-		out = append(out, tencentUsageRow{Day: day, Platform: tencentPlatformCCMax, Vendor: tencentCCMaxVendor, Model: model, Cost: float64(micro) / 1e6})
+		modelMicro[k] += micro
+		out = append(out, tencentUsageRow{Day: k.day, Platform: tencentPlatformCCMax, Vendor: tencentCCMaxVendor, Model: model,
+			Account: strconv.FormatInt(k.account, 10), AccountName: name, Cost: float64(micro) / 1e6})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for day, total := range totals {
-		if rest := total - modelMicro[day]; rest > 0 {
-			out = append(out, tencentUsageRow{Day: day, Platform: tencentPlatformCCMax, Vendor: tencentCCMaxVendor, Model: tencentCCMaxFallbackModel, Cost: float64(rest) / 1e6})
+	for k, total := range totals {
+		if rest := total - modelMicro[k]; rest > 0 {
+			out = append(out, tencentUsageRow{Day: k.day, Platform: tencentPlatformCCMax, Vendor: tencentCCMaxVendor, Model: tencentCCMaxFallbackModel,
+				Account: strconv.FormatInt(k.account, 10), AccountName: names[k.account], Cost: float64(rest) / 1e6})
 		}
 	}
 	return out, nil
@@ -137,13 +158,25 @@ func loadTencentUsage(start, end time.Time) ([]tencentUsageRow, []string, error)
 	}
 	rows = append(rows, ccmax...)
 
-	// One row per day × platform × vendor × model (the portal's are per
-	// account).
-	type key struct{ day, platform, vendor, model string }
+	out := mergeTencentUsageRows(rows, true)
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return out, warnings, nil
+}
+
+// mergeTencentUsageRows sums rows to one per day × platform × vendor × model,
+// and per account when byAccount is set, in day, platform, vendor, model and
+// account order.
+func mergeTencentUsageRows(rows []tencentUsageRow, byAccount bool) []tencentUsageRow {
+	type key struct{ day, platform, vendor, model, account string }
 	index := map[key]int{}
 	out := []tencentUsageRow{}
 	for _, r := range rows {
-		k := key{r.Day, r.Platform, r.Vendor, r.Model}
+		if !byAccount {
+			r.Account, r.AccountName = "", ""
+		}
+		k := key{r.Day, r.Platform, r.Vendor, r.Model, r.Account}
 		if i, ok := index[k]; ok {
 			out[i].Cost += r.Cost
 			continue
@@ -154,12 +187,10 @@ func loadTencentUsage(start, end time.Time) ([]tencentUsageRow, []string, error)
 	slices.SortFunc(out, func(a, b tencentUsageRow) int {
 		return cmp.Or(cmp.Compare(a.Day, b.Day),
 			cmp.Compare(slices.Index(tencentPlatforms, a.Platform), slices.Index(tencentPlatforms, b.Platform)),
-			cmp.Compare(a.Vendor, b.Vendor), cmp.Compare(a.Model, b.Model))
+			cmp.Compare(a.Vendor, b.Vendor), cmp.Compare(a.Model, b.Model),
+			cmp.Compare(len(a.Account), len(b.Account)), cmp.Compare(a.Account, b.Account))
 	})
-	if warnings == nil {
-		warnings = []string{}
-	}
-	return out, warnings, nil
+	return out
 }
 
 // tencentLoadUsageFn reads a month's usage live; tests replace it.
@@ -208,11 +239,9 @@ type tencentUsageReport struct {
 // statement's platform order, then vendors by name.
 func buildTencentUsageReport(month time.Time, rows []tencentUsageRow, labels map[string]string, fx float64, now time.Time) tencentUsageReport {
 	now = now.In(billingExportZone)
-	r := tencentUsageReport{Month: month.Format("2006-01"), Days: []string{}, Rows: rows, FxRate: fx,
+	// The page shows models, not accounts.
+	r := tencentUsageReport{Month: month.Format("2006-01"), Days: []string{}, Rows: mergeTencentUsageRows(rows, false), FxRate: fx,
 		ByPlatform: []tencentUsageGroup{}, ByVendor: []tencentUsageGroup{}}
-	if r.Rows == nil {
-		r.Rows = []tencentUsageRow{}
-	}
 	end := month.AddDate(0, 1, 0)
 	for d := month; d.Before(end) && !d.After(now); d = d.AddDate(0, 0, 1) {
 		r.Days = append(r.Days, d.Format("2006-01-02"))
@@ -281,15 +310,19 @@ func (c tencentUsageCache) computing(now time.Time) bool {
 func tencentLoadUsageCache(month time.Time) (tencentUsageCache, error) {
 	var c tencentUsageCache
 	var rows, warnings string
+	var version int
 	err := db.QueryRow(`
-		SELECT rows, warnings, computed_at, duration_ms, computing_since, error
+		SELECT rows, warnings, computed_at, duration_ms, computing_since, error, version
 		  FROM rs_tencent_usage_cache WHERE month = $1`, month.Format("2006-01")).
-		Scan(&rows, &warnings, &c.ComputedAt, &c.DurationMS, &c.ComputingSince, &c.Error)
+		Scan(&rows, &warnings, &c.ComputedAt, &c.DurationMS, &c.ComputingSince, &c.Error, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, nil
 	}
 	if err != nil {
 		return c, err
+	}
+	if version != tencentUsageCacheVersion {
+		return tencentUsageCache{ComputingSince: c.ComputingSince, Error: c.Error}, nil
 	}
 	if err := json.Unmarshal([]byte(rows), &c.Rows); err != nil {
 		return c, fmt.Errorf("usage cache %s: %w", month.Format("2006-01"), err)
@@ -331,9 +364,9 @@ func tencentRunUsageCompute(month time.Time) (bool, error) {
 	warningsJSON, _ := json.Marshal(warnings)
 	_, err = db.Exec(`
 		UPDATE rs_tencent_usage_cache SET rows = $2, warnings = $3, computed_at = $4, duration_ms = $5,
-		       computing_since = 0, error = '', updated_at = $4
+		       computing_since = 0, error = '', updated_at = $4, version = $6
 		 WHERE month = $1`,
-		key, string(rowsJSON), string(warningsJSON), now.Unix(), now.Sub(began).Milliseconds())
+		key, string(rowsJSON), string(warningsJSON), now.Unix(), now.Sub(began).Milliseconds(), tencentUsageCacheVersion)
 	return true, err
 }
 

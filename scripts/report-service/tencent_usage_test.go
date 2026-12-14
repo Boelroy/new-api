@@ -237,7 +237,7 @@ func TestTencentUsageAccess(t *testing.T) {
 	code, _ = as(http.MethodGet, "/api/auth/me")
 	assert.Equal(t, http.StatusOK, code)
 	for _, path := range []string{
-		"GET /api/tencent/statement?month=2026-10", "GET /api/tencent/users", "GET /api/tencent/config",
+		"GET /api/tencent/statement?month=2026-10", "GET /api/tencent/users", "GET /api/tencent/config", "GET /api/tencent/profit", "GET /api/tencent/costs",
 		"POST /api/tencent/usage/refresh", "GET /api/v2/users", "GET /api/v2/roles", "GET /api/supplier-account/ping",
 		"GET /api/v2/ping-any",
 	} {

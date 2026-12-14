@@ -5773,6 +5773,8 @@ func main() {
 		superAPI.POST("/profit/fx/default", handleSaveDefaultFXRate)
 		superAPI.DELETE("/profit/fx/:date", handleDeleteFXRate)
 		superAPI.GET("/profit/daily", handleProfitDaily)
+		superAPI.GET("/profit/tencent-remote", handleTencentRemoteSettingsGet)
+		superAPI.PUT("/profit/tencent-remote", handleTencentRemoteSettingsSet)
 		superAPI.POST("/profit/pipi/sync", handleSyncPipi)
 		superAPI.GET("/profit/pipi/status", handlePipiStatus)
 	}

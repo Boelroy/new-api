@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
-import { Radio, Upload, BarChart3, ScrollText, KeyRound, BadgeCheck, Users, CalendarDays, PackagePlus, UserPlus, FileSpreadsheet, Send, ChartLine, type LucideIcon } from 'lucide-react'
+import { Radio, Upload, BarChart3, ScrollText, KeyRound, BadgeCheck, Users, CalendarDays, PackagePlus, UserPlus, FileSpreadsheet, Send, ChartLine, Coins, type LucideIcon } from 'lucide-react'
 import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_TENCENT_VIEWER } from '../api'
 import { getCachedRole, loadRole } from '../auth'
 import { cx } from './ui'
@@ -98,6 +98,7 @@ export const GROUPS: NavGroup[] = [
       { to: '/tencent-users', label: '用户', icon: UserPlus, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-statement', label: '月对账', icon: FileSpreadsheet, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-push', label: '推送', icon: Send, allow: (r) => r >= ROLE_SUPER_ADMIN },
+      { to: '/tencent-costs', label: '成本与折扣', icon: Coins, allow: (r) => r >= ROLE_SUPER_ADMIN },
     ],
   },
   {
