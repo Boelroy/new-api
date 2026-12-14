@@ -3029,3 +3029,53 @@ test('AWS interface selection is disabled without sensitive channel write permis
     await screen.findByRole('combobox', { name: 'AWS API' })
   ).toBeDisabled()
 })
+
+test('creating an OpenAI channel starts with service_tier passthrough on and other providers start with it off', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  expect(
+    screen.getByRole('switch', { name: 'Allow service_tier passthrough' })
+  ).toBeChecked()
+
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(
+    screen.getByRole('option', { name: 'Anthropic Built-in #14' })
+  )
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  expect(
+    screen.getByRole('switch', { name: 'Allow service_tier passthrough' })
+  ).not.toBeChecked()
+})
+
+test('a service_tier passthrough switch turned off on a new channel stays off after changing providers', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(
+    screen.getByRole('switch', { name: 'Allow service_tier passthrough' })
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(
+    screen.getByRole('option', { name: 'Anthropic Built-in #14' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  expect(
+    screen.getByRole('switch', { name: 'Allow service_tier passthrough' })
+  ).not.toBeChecked()
+})
+
+test('editing an OpenAI channel saved without service_tier passthrough keeps the switch off', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  expect(
+    screen.getByRole('switch', { name: 'Allow service_tier passthrough' })
+  ).not.toBeChecked()
+})

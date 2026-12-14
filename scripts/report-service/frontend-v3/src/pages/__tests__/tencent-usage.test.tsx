@@ -79,7 +79,7 @@ describe('tencent_viewer only reaches 长河理想用量', () => {
   it('sees one nav item, 长河理想用量, outside 腾讯一站; super admins see it under 腾讯一站 with the rest', () => {
     const viewer = visibleNav(ROLE_TENCENT_VIEWER)
     expect(viewer.map((g) => [g.title, g.items.map((it) => it.to)])).toEqual([['用量', ['/tencent-usage']]])
-    const admin = visibleNav(ROLE_SUPER_ADMIN).find((g) => g.title === '腾讯一站')!
+    const admin = visibleNav(ROLE_SUPER_ADMIN).find((g) => g.title === '长河理想')!
     expect(admin.items.map((it) => it.to)).toEqual(['/tencent-usage', '/tencent-users', '/tencent-statement', '/tencent-push', '/tencent-costs'])
   })
 
@@ -130,7 +130,7 @@ describe('tencent_viewer only reaches 长河理想用量', () => {
 })
 
 describe('长河理想用量 page', () => {
-  it('shows U before ¥, switches grouping, expands a day to its models and exports CSV', async () => {
+  it('shows U before ¥, switches grouping, aggregates by type only and exports CSV', async () => {
     const user = userEvent.setup()
     mockSession(ROLE_TENCENT_VIEWER)
     const created: Blob[] = []
@@ -140,19 +140,21 @@ describe('长河理想用量 page', () => {
 
     const summary = await screen.findByLabelText('汇总')
     const card = (title: string) => within(summary).getByText(title).parentElement!.textContent
-    expect(card('本月合计')).toBe('本月合计U 13.00¥91.00')
-    expect(card('今日')).toBe('今日U 1.00¥7.00')
-    expect(card('皮皮号池')).toBe('皮皮号池U 1.00¥7.00')
+    expect(card('本月合计')).toBe('本月合计$ 13.00¥91.00')
+    expect(card('今日')).toBe('今日$ 1.00¥7.00')
+    expect(card('zhipu')).toBe('zhipu$ 11.00¥77.00')
 
+    // 默认按厂商
     const table = screen.getByRole('table')
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['日期', 'CCMax', '账号 1', '皮皮号池', '当日合计'])
-    await user.selectOptions(screen.getByLabelText('分组'), 'vendor')
+    expect(screen.getByLabelText('分组')).toHaveValue('vendor')
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['日期', 'ConfluxCC', 'zhipu', '当日合计'])
-    expect(within(summary).getByText('zhipu').parentElement!.textContent).toBe('zhipuU 11.00¥77.00')
+    await user.selectOptions(screen.getByLabelText('分组'), 'platform')
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['日期', 'CCMax', '账号 1', '皮皮号池', '当日合计'])
+    expect(card('皮皮号池')).toBe('皮皮号池$ 1.00¥7.00')
+    await user.selectOptions(screen.getByLabelText('分组'), 'vendor')
 
-    await user.click(within(table).getByRole('button', { name: '2026-12-01' }))
-    expect(within(table).getByText('glm-5.3')).toBeInTheDocument()
-    expect(within(table).getByText('claude-opus-5')).toBeInTheDocument()
+    expect(within(table).queryByRole('button')).toBeNull()
+    expect(within(table).queryByText('glm-5.3')).toBeNull()
 
     await user.click(screen.getByRole('button', { name: /导出 CSV/ }))
     expect(created).toHaveLength(1)
@@ -165,10 +167,10 @@ describe('长河理想用量 page', () => {
       reader.readAsText(created[0])
     })
     expect(csv.replace(/^\ufeff/, '').split('\n')).toEqual([
-      '日期,来源平台,模型厂商,模型,原始费用 USD,原始费用 RMB',
-      '2026-12-01,账号 1,zhipu,glm-5.3,10.0000,70.0000',
-      '2026-12-01,CCMax,ConfluxCC,claude-opus-5,2.0000,14.0000',
-      '2026-12-02,皮皮号池,zhipu,glm-5.3,1.0000,7.0000',
+      '日期,模型厂商,原始费用 USD,原始费用 RMB',
+      '2026-12-01,ConfluxCC,2.0000,14.0000',
+      '2026-12-01,zhipu,10.0000,70.0000',
+      '2026-12-02,zhipu,1.0000,7.0000',
     ])
   })
 })

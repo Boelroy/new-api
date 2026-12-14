@@ -85,7 +85,7 @@ export default function TencentUsers() {
   const managers = useMemo(() => (users ?? []).filter((u) => u.role === ROLE_CCMAX_MANAGER && u.status === 1), [users])
 
   return (
-    <Layout title="腾讯一站 · 用户" subtitle={`账号 1、${label2} 与 CCMax 的供应商账号；供应商名称即对账单 A 列`}>
+    <Layout title="长河理想 · 用户" subtitle={`账号 1、${label2} 与 CCMax 的供应商账号；供应商名称即对账单 A 列`}>
       <CreateUserCard managers={managers} onCreated={() => void load()} />
       <Card className="overflow-hidden p-0">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5">

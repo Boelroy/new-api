@@ -170,6 +170,7 @@ import {
   channelFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
+  getCreateAllowServiceTierDefault,
   transformChannelToFormDefaults,
   type ChannelFormValues,
   deduplicateKeys,
@@ -432,6 +433,9 @@ export function ChannelMutateDrawer({
   const initialModelsRef = useRef<string[]>([])
   const initialModelMappingRef = useRef<string>('')
   const initialStatusCodeMappingRef = useRef<string>('')
+  // Set once the admin flips the service_tier switch, so a type change no
+  // longer overrides their choice on a new channel.
+  const allowServiceTierTouchedRef = useRef(false)
   const [statusCodeRiskOpen, setStatusCodeRiskOpen] = useState(false)
   const [statusCodeRiskDetailItems, setStatusCodeRiskDetailItems] = useState<
     string[]
@@ -1073,6 +1077,7 @@ export function ChannelMutateDrawer({
         channelData.data.status_code_mapping || ''
     } else if (!isEditing) {
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
+      allowServiceTierTouchedRef.current = false
       initialModelsRef.current = []
       initialModelMappingRef.current = ''
       initialStatusCodeMappingRef.current = ''
@@ -1082,6 +1087,13 @@ export function ChannelMutateDrawer({
   // Handle type change - set default values for specific types
   useEffect(() => {
     if (isEditing) return // Don't auto-set defaults when editing
+
+    if (!allowServiceTierTouchedRef.current) {
+      form.setValue(
+        'allow_service_tier',
+        getCreateAllowServiceTierDefault(currentType)
+      )
+    }
 
     // Type 45 (VolcEngine) - set default base_url
     if (currentType === 45) {
@@ -2914,7 +2926,10 @@ export function ChannelMutateDrawer({
                   <Switch
                     disabled={sensitiveLocked}
                     checked={field.value}
-                    onCheckedChange={field.onChange}
+                    onCheckedChange={(checked) => {
+                      allowServiceTierTouchedRef.current = true
+                      field.onChange(checked)
+                    }}
                   />
                 </FormControl>
               </FormItem>

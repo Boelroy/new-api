@@ -49,7 +49,7 @@ export default function TencentPush() {
   }
 
   return (
-    <Layout title="腾讯一站 · 推送" subtitle="对账单 Lark 推送，以及各推送配置集中编辑">
+    <Layout title="长河理想 · 推送" subtitle="对账单 Lark 推送，以及各推送配置集中编辑">
       {settings ? (
         <>
           <StatementPushCard settings={settings} onSave={save} onPushed={() => void load()} />

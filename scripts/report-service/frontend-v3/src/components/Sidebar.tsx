@@ -92,7 +92,7 @@ export const GROUPS: NavGroup[] = [
     // 腾讯一站: unified accounts, monthly statements and their pushes across
     // 账号 1 / 账号 2 / CC Max. Every /api/tencent/* route is super admin,
     // except the usage report, which tencent_viewer reads too.
-    title: '腾讯一站',
+    title: '长河理想',
     items: [
       { to: '/tencent-usage', label: '长河理想用量', icon: ChartLine, allow: (r) => r >= ROLE_SUPER_ADMIN },
       { to: '/tencent-users', label: '用户', icon: UserPlus, allow: (r) => r >= ROLE_SUPER_ADMIN },

@@ -164,7 +164,7 @@ export default function TencentStatement() {
   }
 
   return (
-    <Layout title="腾讯一站 · 月对账" subtitle="对腾讯的月对账单：按厂商计价与折扣，版式与导出的 xlsx 一致">
+    <Layout title="长河理想 · 月对账" subtitle="对腾讯的月对账单：按厂商计价与折扣，版式与导出的 xlsx 一致">
       <Card className="mb-4 flex flex-wrap items-end gap-3 p-4">
         <label className="space-y-1.5">
           <span className="text-xs font-medium text-muted-foreground">账单月份</span>
