@@ -375,7 +375,7 @@ type ProfitByGroup struct {
 
 type ProfitByTag struct {
 	Tag        string  `json:"tag"`
-	Source     string  `json:"source"` // 'main' or 'pipi'
+	Source     string  `json:"source"` // 'main', 'pipi', 'remote' or 'tencent'
 	UsedUSD    float64 `json:"used_usd"`
 	CostUSD    float64 `json:"cost_usd"`
 	RevenueUSD float64 `json:"revenue_usd"`
@@ -396,15 +396,15 @@ type MissingPricing struct {
 // revenue is downstream_cny × used_usd / fx (looked up per date, with
 // yesterday's price carrying forward).
 type ProfitByRemoteChannel struct {
-	ProfileID    int64   `json:"profile_id"`
-	ProfileName  string  `json:"profile_name"`
-	ChannelID    int64   `json:"channel_id"`
-	ChannelName  string  `json:"channel_name"`
-	UsedUSD      float64 `json:"used_usd"`
-	CostUSD      float64 `json:"cost_usd"`
-	RevenueUSD   float64 `json:"revenue_usd"`
-	ProfitUSD    float64 `json:"profit_usd"`
-	ProfitRate   float64 `json:"profit_rate"`
+	ProfileID   int64   `json:"profile_id"`
+	ProfileName string  `json:"profile_name"`
+	ChannelID   int64   `json:"channel_id"`
+	ChannelName string  `json:"channel_name"`
+	UsedUSD     float64 `json:"used_usd"`
+	CostUSD     float64 `json:"cost_usd"`
+	RevenueUSD  float64 `json:"revenue_usd"`
+	ProfitUSD   float64 `json:"profit_usd"`
+	ProfitRate  float64 `json:"profit_rate"`
 	// Fields carried through for display / debugging. All optional.
 	UnitPriceCNY       *float64 `json:"unit_price_cny,omitempty"`
 	DownstreamDiscount *float64 `json:"downstream_discount,omitempty"` // USD → USD multiplier
@@ -429,7 +429,10 @@ type ProfitSummary struct {
 	RemoteCostUSD    float64 `json:"remote_cost_usd"`
 	RemoteRevenueUSD float64 `json:"remote_revenue_usd"`
 	RemoteProfitUSD  float64 `json:"remote_profit_usd"`
-	MissingPricing   MissingPricing         `json:"missing_pricing"`
+	// Tencent is the 腾讯一站 section read from dev (tencent_remote_profit.go),
+	// folded into Daily and the totals like Remote Channels.
+	Tencent        ProfitTencent  `json:"tencent"`
+	MissingPricing MissingPricing `json:"missing_pricing"`
 }
 
 // step1Row holds a non-pipi (date, channel_id, group) aggregation row.
@@ -711,6 +714,17 @@ func handleProfitDaily(c *gin.Context) {
 		d.CostUSD += tot.CostUSD
 		d.RevenueUSD += tot.RevenueUSD
 	}
+	// --- 腾讯一站 (dev, over HTTP) ---
+	// Folded the same way; when it is not configured or dev fails the
+	// section says so and nothing is added.
+	tencent, tencentPerDay := loadTencentRemoteProfit(startDate, endDate)
+	for date, tot := range tencentPerDay {
+		d := getDay(date)
+		d.UsedUSD += tot.UsedUSD
+		d.CostUSD += tot.CostUSD
+		d.RevenueUSD += tot.RevenueUSD
+	}
+	summary.Tencent = tencent
 
 	for _, d := range daily {
 		d.ProfitUSD = d.RevenueUSD - d.CostUSD
@@ -784,8 +798,8 @@ func handleProfitDaily(c *gin.Context) {
 	// up to the (now blended) top total. Tag label is the profile name;
 	// source is "remote" to distinguish from the main / pipi buckets.
 	type remoteProfileAgg struct {
-		name     string
-		buckets  tagBucket
+		name    string
+		buckets tagBucket
 	}
 	remoteByProfile := map[int64]*remoteProfileAgg{}
 	for _, r := range remoteRows {
@@ -807,6 +821,11 @@ func handleProfitDaily(c *gin.Context) {
 			label = fmt.Sprintf("profile#%d", pid)
 		}
 		emit(label, "remote", &agg.buckets)
+	}
+	if len(tencentPerDay) > 0 {
+		emit("腾讯一站", "tencent", &tagBucket{usedUSD: tencent.UsedUSD, costUSD: tencent.CostUSD, revenueUSD: tencent.RevenueUSD,
+			channels: make(map[int]struct{}, len(tencent.ByAccount))})
+		summary.ByTag[len(summary.ByTag)-1].KeyCount = len(tencent.ByAccount)
 	}
 
 	// Populate the Remote breakdown section. Totals mirror what got folded

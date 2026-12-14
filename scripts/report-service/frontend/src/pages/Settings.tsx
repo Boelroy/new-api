@@ -5,7 +5,7 @@ import { toast } from '../components/feedback'
 import { baselineItemsFor, invalidateSidebarBoot, type SidebarFlags } from '../components/Sidebar'
 import { TZ_OPTIONS, useReportTz } from '../lib/reportTz'
 import { withBase } from '../basePath'
-import { api, type MainServiceTokenStatus, type ProxyReportSettings, ROLE_ADMIN, ROLE_PROJECT_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_STUDIO_OPERATOR, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_01, ROLE_TESTER, ROLE_USER } from '../api'
+import { api, type MainServiceTokenStatus, type ProxyReportSettings, type TencentRemoteSettings, ROLE_ADMIN, ROLE_PROJECT_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_STUDIO_OPERATOR, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_01, ROLE_TESTER, ROLE_USER } from '../api'
 
 type Tab = 'general' | 'sidebar' | 'aws'
 
@@ -43,7 +43,88 @@ function GeneralSettings() {
       </Card>
       <MainServiceTokenCard />
       <ProxyReportCard />
+      <TencentRemoteCard />
     </div>
+  )
+}
+
+// 利润报表 · 腾讯一站: the dev report-service whose /api/tencent/profit the
+// profit report reads (with its REPORT_API_KEY). The key is write-only.
+function TencentRemoteCard() {
+  const [st, setSt] = useState<TencentRemoteSettings | null>(null)
+  const [unavailable, setUnavailable] = useState(false)
+  const [baseURL, setBaseURL] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    api.tencentRemoteSettings().then(s => {
+      setSt(s)
+      setBaseURL(s.base_url)
+    }).catch(() => setUnavailable(true))
+  }, [])
+
+  const save = async (payload: { base_url?: string; api_key?: string; clear_api_key?: boolean }) => {
+    setSaving(true)
+    try {
+      const s = await api.setTencentRemoteSettings(payload)
+      setSt(s)
+      setBaseURL(s.base_url)
+      setApiKey('')
+      toast.success('已保存')
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <MonoLabel>Profit</MonoLabel>
+      <div className="text-sm font-semibold text-ink mt-1 mb-1">利润报表 · 腾讯一站</div>
+      <p className="text-xs text-secondary mb-3">
+        利润报表从这个 report-service（dev）的 /api/tencent/profit 读取腾讯一站的用量、成本与收入，并计入每日与顶部合计。API key 填对方的 REPORT_API_KEY，保存后不再显示。
+      </p>
+      {unavailable ? (
+        <div className="text-xs text-secondary">利润报表未启用，无需配置。</div>
+      ) : (
+        <>
+          {st && (
+            <div className="text-xs mb-3">
+              状态：<span className={st.configured ? 'text-emerald-600 font-medium' : 'text-rose-600 font-medium'}>{st.configured ? '已配置' : '未配置'}</span>
+              <span className="ml-2 text-secondary">API key：{st.api_key_set ? '已设置' : '未设置'}</span>
+            </div>
+          )}
+          <div className="space-y-2">
+            <input
+              aria-label="腾讯一站地址"
+              value={baseURL}
+              onChange={e => setBaseURL(e.target.value)}
+              placeholder="https://dev-report.example.com"
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-canvas focus:outline-none focus:border-brand font-mono"
+            />
+            <input
+              aria-label="腾讯一站 API key"
+              type="password"
+              autoComplete="off"
+              value={apiKey}
+              onChange={e => setApiKey(e.target.value)}
+              placeholder={st?.api_key_set ? '已设置，留空不修改' : '对方的 REPORT_API_KEY'}
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm bg-canvas focus:outline-none focus:border-brand font-mono"
+            />
+            <div className="flex gap-2">
+              <Button size="sm" disabled={saving} onClick={() => void save({ base_url: baseURL.trim(), ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}) })}>
+                {saving ? '保存中…' : '保存'}
+              </Button>
+              {st?.api_key_set && (
+                <Button variant="outline" size="sm" disabled={saving} onClick={() => void save({ clear_api_key: true })}>清除 key</Button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </Card>
   )
 }
 

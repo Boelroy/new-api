@@ -137,7 +137,7 @@ export type ProfitByGroup = {
 
 export type ProfitByTag = {
   tag: string
-  source: 'main' | 'pipi' | 'remote'
+  source: 'main' | 'pipi' | 'remote' | 'tencent'
   used_usd: number
   cost_usd: number
   revenue_usd: number
@@ -160,6 +160,48 @@ export type ProfitByRemoteChannel = {
   downstream_discount?: number | null   // USD → USD multiplier used for revenue
 }
 
+// One channel (厂商) or account (号) of the 腾讯一站 section; profit_rate is
+// profit ÷ used.
+export type ProfitTencentRow = {
+  key: string
+  label: string
+  platform?: string
+  platform_label?: string
+  vendor?: string
+  account?: string
+  account_name?: string
+  unit_price_cny?: number | null
+  missing_cost: boolean
+  missing_discount: boolean
+  used_usd: number
+  cost_usd: number
+  revenue_usd: number
+  profit_usd: number
+  profit_rate: number
+}
+
+// The 腾讯一站 section read from dev's report-service; already folded into
+// daily and the totals. error is set when dev could not be read.
+export type ProfitTencent = {
+  configured: boolean
+  error?: string
+  computing: boolean
+  warnings: string[]
+  used_usd: number
+  cost_usd: number
+  revenue_usd: number
+  profit_usd: number
+  profit_rate: number
+  by_channel: ProfitTencentRow[]
+  by_account: ProfitTencentRow[]
+  missing_cost: { platform: string; platform_label: string; account: string; account_name: string; used_usd: number }[]
+  missing_discount: { vendor: string; days: string[]; used_usd: number }[]
+}
+
+// The dev report-service the profit report reads 腾讯一站 from; the API key is
+// never returned.
+export type TencentRemoteSettings = { base_url: string; api_key_set: boolean; configured: boolean }
+
 export type ProfitSummary = {
   start: string
   end: string
@@ -177,6 +219,7 @@ export type ProfitSummary = {
   remote_cost_usd?: number
   remote_revenue_usd?: number
   remote_profit_usd?: number
+  tencent?: ProfitTencent
   missing_pricing: { channel_ids: number[] | null; groups: string[] | null }
 }
 
@@ -1331,6 +1374,16 @@ export const api = {
   // Local new-api admin token (MAIN_SERVICE_TOKEN). The token itself is never
   // returned, only whether one is set and where it comes from.
   mainServiceToken: () => request<MainServiceTokenStatus>('/api/main-service-token'),
+
+  tencentRemoteSettings: () => request<TencentRemoteSettings>('/api/profit/tencent-remote'),
+
+  // base_url / api_key are kept when omitted (a blank api_key keeps the stored one).
+  setTencentRemoteSettings: (payload: { base_url?: string; api_key?: string; clear_api_key?: boolean }) =>
+    request<TencentRemoteSettings>('/api/profit/tencent-remote', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
 
   proxyReportSettings: () => request<ProxyReportSettings>('/api/proxy-report/settings'),
 

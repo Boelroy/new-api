@@ -3,7 +3,7 @@ import { withBase } from '../basePath'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell } from 'recharts'
 import Layout from '../components/Layout'
 import SummaryCards from '../components/SummaryCards'
-import { api, DownstreamDaily, DownstreamPricing, FXRate, ProfitSummary, setProfitApiKey } from '../api'
+import { api, DownstreamDaily, DownstreamPricing, FXRate, ProfitSummary, ProfitTencent, ProfitTencentRow, setProfitApiKey } from '../api'
 import { toast } from '../components/feedback'
 
 const COLORS = ['#2864FF','#3E8E4F','#C97A12','#e11d48','#4D83FF','#C97A12','#3E8E4F','#4D83FF','#2864FF','#3E8E4F']
@@ -234,7 +234,7 @@ export default function Profit() {
       .filter(t => t.revenue_usd > 0 || t.cost_usd > 0)
       .sort((a, b) => b.profit_usd - a.profit_usd)
       .map(t => ({
-        name: (t.tag || '(无)') + (t.source === 'pipi' ? ' ·pipi' : t.source === 'remote' ? ' ·remote' : ''),
+        name: (t.tag || '(无)') + (t.source === 'pipi' ? ' ·pipi' : t.source === 'remote' ? ' ·remote' : t.source === 'tencent' ? ' ·腾讯一站' : ''),
         profit: t.profit_usd,
       }))
   }, [profit])
@@ -558,7 +558,7 @@ export default function Profit() {
               {profit && [...profit.by_tag].sort((a, b) => b.cost_usd - a.cost_usd).map((t, i) => (
                 <tr key={i} className="hover:bg-gray-50 border-t border-gray-100">
                   <td className="px-3 py-1.5">
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] ${t.source === 'pipi' ? 'bg-violet-100 text-violet-700' : t.source === 'remote' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'}`}>{t.source}</span>
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] ${t.source === 'pipi' ? 'bg-violet-100 text-violet-700' : t.source === 'remote' ? 'bg-amber-100 text-amber-700' : t.source === 'tencent' ? 'bg-teal-100 text-teal-700' : 'bg-blue-100 text-blue-700'}`}>{t.source}</span>
                   </td>
                   <td className="px-3 py-1.5 font-mono">{t.tag || <span className="text-gray-400">(无)</span>}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums text-gray-500">{t.key_count}</td>
@@ -708,6 +708,8 @@ export default function Profit() {
         </div>
         )
       })()}
+
+      {profit?.tencent?.configured && <TencentSection tencent={profit.tencent} />}
 
       <div className="bg-white border border-gray-200 rounded-xl mb-4">
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
@@ -1167,5 +1169,93 @@ export default function Profit() {
         </div>
       </div>
     </Layout>
+  )
+}
+
+// TencentSection is 腾讯一站's profit (read from dev; already in the daily
+// rows and top totals) per channel or per account. When dev could not be
+// read it shows the error and the rest of the report stands on its own.
+function TencentSection({ tencent }: { tencent: ProfitTencent }) {
+  const [view, setView] = useState<'channel' | 'account'>('channel')
+  if (tencent.error) {
+    return (
+      <div className="bg-white border border-rose-200 rounded-xl mb-4 px-4 py-3">
+        <div className="text-sm font-semibold">腾讯一站 毛利</div>
+        <div className="text-xs text-rose-700 mt-1">{tencent.error}（未计入顶部合计，其余报表不受影响）</div>
+      </div>
+    )
+  }
+  const rows: ProfitTencentRow[] = [...(view === 'channel' ? tencent.by_channel : tencent.by_account)].sort((a, b) => b.profit_usd - a.profit_usd)
+  const missing = tencent.missing_cost.length + tencent.missing_discount.length
+  return (
+    <div className="bg-white border border-gray-200 rounded-xl mb-4">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
+        <div>
+          <div className="text-sm font-semibold">腾讯一站 毛利 <span className="text-[10px] text-gray-400 font-normal">（已计入顶部合计）</span></div>
+          <div className="mono-label mt-0.5">
+            used = ${tencent.used_usd.toFixed(2)} · cost = ${tencent.cost_usd.toFixed(2)} · revenue = ${tencent.revenue_usd.toFixed(2)} · profit = <span className={tencent.profit_usd >= 0 ? 'text-emerald-600' : 'text-rose-700'}>${tencent.profit_usd.toFixed(2)}</span>
+          </div>
+        </div>
+        <div className="flex gap-1 text-xs">
+          {(['channel', 'account'] as const).map(v => (
+            <button key={v} onClick={() => setView(v)} className={`px-2 py-1 rounded ${view === v ? 'bg-gray-900 text-white' : 'text-gray-500 hover:bg-gray-100'}`}>
+              {v === 'channel' ? '按渠道' : '按号'}
+            </button>
+          ))}
+        </div>
+      </div>
+      {(missing > 0 || tencent.computing || tencent.warnings.length > 0) && (
+        <div className="px-4 py-2 text-[11px] border-b border-gray-100 space-y-0.5">
+          {tencent.missing_cost.length > 0 && (
+            <div className="text-rose-700">缺成本 {tencent.missing_cost.length} 个号（成本按 0 计）：{tencent.missing_cost.map(m => `${m.platform_label} ${m.account_name || m.account}`).join('、')}</div>
+          )}
+          {tencent.missing_discount.length > 0 && (
+            <div className="text-rose-700">缺折扣 {tencent.missing_discount.length} 个渠道（收入按 0 计）：{tencent.missing_discount.map(m => `${m.vendor}（${m.days.length} 天）`).join('、')}</div>
+          )}
+          {tencent.computing && <div className="text-amber-700">腾讯一站用量还在计算，数字可能不全，稍后刷新。</div>}
+          {tencent.warnings.map(w => <div key={w} className="text-gray-500">{w}</div>)}
+        </div>
+      )}
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead className="bg-gray-50">
+            <tr>
+              <th className="px-3 py-2 text-left mono-label">{view === 'channel' ? '渠道' : '号'}</th>
+              {view === 'account' && <th className="px-3 py-2 text-left mono-label">来源 / 渠道</th>}
+              {view === 'account' && <th className="px-3 py-2 text-right mono-label">成本单价 ¥</th>}
+              <th className="px-3 py-2 text-right mono-label">用量 USD</th>
+              <th className="px-3 py-2 text-right mono-label">上游成本 USD</th>
+              <th className="px-3 py-2 text-right mono-label">下游收入 USD</th>
+              <th className="px-3 py-2 text-right mono-label">毛利 USD</th>
+              <th className="px-3 py-2 text-right mono-label">毛利率</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.key} className="hover:bg-gray-50 border-t border-gray-100">
+                <td className="px-3 py-1.5">
+                  {r.label}
+                  {r.missing_cost && <span className="ml-1.5 px-1 rounded text-[10px] bg-rose-100 text-rose-700">缺成本</span>}
+                  {r.missing_discount && <span className="ml-1.5 px-1 rounded text-[10px] bg-rose-100 text-rose-700">缺折扣</span>}
+                </td>
+                {view === 'account' && <td className="px-3 py-1.5 text-gray-500">{r.platform_label} · {r.vendor}</td>}
+                {view === 'account' && <td className="px-3 py-1.5 text-right tabular-nums">{r.unit_price_cny != null ? r.unit_price_cny : '—'}</td>}
+                <td className="px-3 py-1.5 text-right tabular-nums">{r.used_usd.toFixed(2)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-rose-600">{r.cost_usd.toFixed(4)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-blue-600">{r.revenue_usd.toFixed(4)}</td>
+                <td className={`px-3 py-1.5 text-right tabular-nums ${r.profit_usd >= 0 ? 'text-emerald-600' : 'text-rose-700'}`}>{r.profit_usd.toFixed(4)}</td>
+                <td className={`px-3 py-1.5 text-right tabular-nums ${r.profit_rate >= 0 ? '' : 'text-rose-700'}`}>{fmtPct(r.profit_rate)}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">本期腾讯一站没有用量。</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <div className="px-4 py-2 text-[10px] text-gray-400 border-t border-gray-100">
+        数据来自腾讯一站（dev）：用量为原价，成本 = 原价 × 号成本单价 ÷ dev 系统汇率，收入 = 原价 × 渠道折扣（按生效日期沿用）；日期按北京时间。成本与折扣在 dev 的「腾讯一站 · 成本与折扣」页维护。
+      </div>
+    </div>
   )
 }
