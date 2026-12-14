@@ -80,7 +80,7 @@ describe('tencent_viewer only reaches 长河理想用量', () => {
     const viewer = visibleNav(ROLE_TENCENT_VIEWER)
     expect(viewer.map((g) => [g.title, g.items.map((it) => it.to)])).toEqual([['用量', ['/tencent-usage']]])
     const admin = visibleNav(ROLE_SUPER_ADMIN).find((g) => g.title === '腾讯一站')!
-    expect(admin.items.map((it) => it.to)).toEqual(['/tencent-usage', '/tencent-users', '/tencent-statement', '/tencent-push'])
+    expect(admin.items.map((it) => it.to)).toEqual(['/tencent-usage', '/tencent-users', '/tencent-statement', '/tencent-push', '/tencent-costs'])
   })
 
   it('renders only the 长河理想用量 link in the sidebar, with no 腾讯 in it', async () => {

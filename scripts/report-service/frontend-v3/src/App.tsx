@@ -15,6 +15,7 @@ import TencentUsers from './pages/TencentUsers'
 import TencentStatement from './pages/TencentStatement'
 import TencentPush from './pages/TencentPush'
 import TencentUsage from './pages/TencentUsage'
+import TencentCosts from './pages/TencentCosts'
 import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_TENCENT_VIEWER } from './api'
 import { getCachedRole, loadRole } from './auth'
 import { APP_BASE } from './basePath'
@@ -187,6 +188,14 @@ export default function App() {
           element={
             <RoleGate allow={(r) => r >= ROLE_SUPER_ADMIN}>
               <TencentPush />
+            </RoleGate>
+          }
+        />
+        <Route
+          path="/tencent-costs"
+          element={
+            <RoleGate allow={(r) => r >= ROLE_SUPER_ADMIN}>
+              <TencentCosts />
             </RoleGate>
           }
         />

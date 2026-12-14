@@ -2571,6 +2571,32 @@ export const api = {
       { method: 'POST' },
     ),
 
+  // The month's accounts and channels with their cost / discount, what is
+  // missing, and the month's profit (super admin).
+  tencentCosts: (month: string) => request<TencentCostsResponse>(`/api/tencent/costs?month=${encodeURIComponent(month)}`),
+
+  // Sets account costs in one go; unit_price_cny null removes it.
+  setTencentCosts: (items: TencentCostUpdate[]) =>
+    request<{ ok: boolean; updated: number }>('/api/tencent/costs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    }),
+
+  // Sets channel discounts, each from its effective date on.
+  setTencentDiscounts: (items: { vendor: string; effective_date: string; discount: number }[]) =>
+    request<{ ok: boolean; updated: number }>('/api/tencent/discounts', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    }),
+
+  deleteTencentDiscount: (vendor: string, effectiveDate: string) =>
+    request<{ ok: boolean }>(
+      `/api/tencent/discounts?vendor=${encodeURIComponent(vendor)}&effective_date=${encodeURIComponent(effectiveDate)}`,
+      { method: 'DELETE' },
+    ),
+
   // Whether the 账号 1 / 账号 2 portal logins are set up, and 账号 2's label.
   tencentSettings: () => request<TencentSettings>('/api/tencent/settings'),
 
@@ -3137,6 +3163,84 @@ export type TencentUsageResponse = {
   computed_at: number // 0 = never computed yet
   computing: boolean
   cache_error: string
+}
+
+// USD figures of the profit report (used = original price).
+export type TencentProfitAmount = {
+  used_usd: number
+  cost_usd: number
+  revenue_usd: number
+  profit_usd: number
+  profit_rate: number
+}
+
+export type TencentProfitLine = TencentProfitAmount & {
+  key: string
+  label: string
+  platform?: string
+  platform_label?: string
+  vendor?: string
+  account?: string
+  account_name?: string
+  unit_price_cny?: number
+  missing_cost: boolean
+  missing_discount: boolean
+  daily: TencentProfitAmount[]
+}
+
+export type TencentProfitReport = {
+  from: string
+  to: string
+  fx_rate: number
+  days: string[]
+  daily: (TencentProfitAmount & { date: string })[]
+  total: TencentProfitAmount
+  by_platform: TencentProfitLine[]
+  by_channel: TencentProfitLine[]
+  by_account: TencentProfitLine[]
+  missing_cost: { platform: string; platform_label: string; account: string; account_name: string; used_usd: number }[]
+  missing_discount: { vendor: string; days: string[]; used_usd: number }[]
+  warnings: string[]
+}
+
+export type TencentCostAccount = {
+  platform: TencentPlatform
+  platform_label: string
+  account_id: string
+  account_name: string
+  vendors: string
+  used_usd: number
+  unit_price_cny: number | null
+  updated_at: number
+  missing: boolean
+}
+
+export type TencentDatedDiscount = { effective_date: string; discount: number; updated_at: number }
+
+export type TencentCostChannel = {
+  vendor: string
+  used_usd: number
+  current_discount: number | null
+  history: TencentDatedDiscount[]
+  missing: boolean
+  missing_days: string[]
+}
+
+export type TencentCostsResponse = {
+  month: string
+  fx_rate: number
+  computing: boolean
+  accounts: TencentCostAccount[]
+  channels: TencentCostChannel[]
+  profit: TencentProfitReport
+  platforms: Record<string, string>
+}
+
+export type TencentCostUpdate = {
+  platform: TencentPlatform
+  account_id: string
+  account_name?: string
+  unit_price_cny: number | null
 }
 
 export type TencentRecomputeResponse = {

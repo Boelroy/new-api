@@ -210,6 +210,29 @@ var tencentSchemaStatements = []string{
 		error           TEXT   NOT NULL DEFAULT '',
 		updated_at      BIGINT NOT NULL DEFAULT 0
 	)`,
+	// The row shape the cache was computed with (tencentUsageCacheVersion).
+	`ALTER TABLE rs_tencent_usage_cache ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 0`,
+	// 号成本 (tencent_profit.go): each account's cost in RMB per 1 USD of
+	// original-price usage, as remote_channel_meta.unit_price_cny.
+	`CREATE TABLE IF NOT EXISTS rs_tencent_account_cost (
+		platform       TEXT   NOT NULL,
+		account_id     TEXT   NOT NULL,
+		unit_price_cny DOUBLE PRECISION NOT NULL,
+		account_name   TEXT   NOT NULL DEFAULT '',
+		updated_at     BIGINT NOT NULL,
+		updated_by     BIGINT NOT NULL DEFAULT 0,
+		PRIMARY KEY (platform, account_id)
+	)`,
+	// 渠道折扣 (tencent_profit.go): a vendor's downstream discount (USD → USD)
+	// from effective_date on, until the next row; as remote_downstream_daily.
+	`CREATE TABLE IF NOT EXISTS rs_tencent_channel_discount (
+		vendor         TEXT   NOT NULL,
+		effective_date DATE   NOT NULL,
+		discount       DOUBLE PRECISION NOT NULL,
+		updated_at     BIGINT NOT NULL,
+		updated_by     BIGINT NOT NULL DEFAULT 0,
+		PRIMARY KEY (vendor, effective_date)
+	)`,
 }
 
 // tencentConfigSeedMonth is the first settled month; its config (the October
@@ -715,8 +738,9 @@ func loadTencentPortalBill(platform string, s *portalWebSession, start, end, now
 		if costs[dk.key] <= 0 {
 			continue
 		}
-		daily = append(daily, tencentUsageRow{Day: dk.day, Platform: platform,
-			Vendor: strings.ToLower(strings.TrimSpace(accounts[dk.id].Provider)), Model: dk.model, Cost: dayCosts[dk]})
+		a := accounts[dk.id]
+		daily = append(daily, tencentUsageRow{Day: dk.day, Platform: platform, Vendor: strings.ToLower(strings.TrimSpace(a.Provider)),
+			Model: dk.model, Account: strconv.FormatInt(dk.id, 10), AccountName: cmp.Or(strings.TrimSpace(a.Remark), a.AccountAlias), Cost: dayCosts[dk]})
 	}
 	return out, daily, warnings, nil
 }
@@ -974,6 +998,11 @@ func registerTencentRoutes(api *gin.RouterGroup) {
 	api.GET("/tencent/usage", requireRoleOrTencentViewer(minSuperAdminRole), handleTencentUsage)
 	g := api.Group("/tencent", requireRole(minSuperAdminRole))
 	g.POST("/usage/refresh", handleTencentUsageRefresh)
+	g.GET("/profit", handleTencentProfit)
+	g.GET("/costs", handleTencentCostsGet)
+	g.PUT("/costs", handleTencentCostsSet)
+	g.PUT("/discounts", handleTencentDiscountsSet)
+	g.DELETE("/discounts", handleTencentDiscountDelete)
 	g.GET("/statement", handleTencentStatement)
 	g.POST("/statement/recompute", handleTencentStatementRecompute)
 	g.GET("/source-cache/settings", handleTencentSourceCacheSettingsGet)
