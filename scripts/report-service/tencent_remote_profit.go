@@ -53,20 +53,26 @@ type ProfitTencentRow struct {
 	MissingDiscount bool     `json:"missing_discount"`
 	UsedUSD         float64  `json:"used_usd"`
 	CostUSD         float64  `json:"cost_usd"`
-	RevenueUSD      float64  `json:"revenue_usd"`
+	GrossRevenueUSD float64  `json:"gross_revenue_usd"`
+	LossUSD         float64  `json:"loss_usd"`
+	RevenueUSD      float64  `json:"revenue_usd"` // actual: gross less loss
 	ProfitUSD       float64  `json:"profit_usd"`
 	ProfitRate      float64  `json:"profit_rate"`
 }
 
 // ProfitTencent is the profit report's 腾讯一站 section.
 type ProfitTencent struct {
-	Configured      bool                     `json:"configured"`
-	Error           string                   `json:"error,omitempty"`
-	Computing       bool                     `json:"computing"`
-	Warnings        []string                 `json:"warnings"`
+	Configured bool     `json:"configured"`
+	Error      string   `json:"error,omitempty"`
+	Computing  bool     `json:"computing"`
+	Warnings   []string `json:"warnings"`
+	// LossRate is dev's 磨损率; 0 when dev predates it (no loss taken).
+	LossRate        float64                  `json:"loss_rate"`
 	UsedUSD         float64                  `json:"used_usd"`
 	CostUSD         float64                  `json:"cost_usd"`
-	RevenueUSD      float64                  `json:"revenue_usd"`
+	GrossRevenueUSD float64                  `json:"gross_revenue_usd"`
+	LossUSD         float64                  `json:"loss_usd"`
+	RevenueUSD      float64                  `json:"revenue_usd"` // actual: gross less loss
 	ProfitUSD       float64                  `json:"profit_usd"`
 	ProfitRate      float64                  `json:"profit_rate"`
 	ByChannel       []ProfitTencentRow       `json:"by_channel"`
@@ -172,6 +178,15 @@ func loadTencentRemoteProfit(start, end string) (ProfitTencent, map[string]tence
 	return mergeTencentRemoteReports(s, reports)
 }
 
+// tencentGrossLoss is an amount's gross revenue and loss; a dev that predates
+// the loss rate sends neither, and its revenue is the gross with no loss.
+func tencentGrossLoss(a tencentProfitAmount) (gross, loss float64) {
+	if a.GrossRevenueUSD == 0 && a.LossUSD == 0 {
+		return a.RevenueUSD, 0
+	}
+	return a.GrossRevenueUSD, a.LossUSD
+}
+
 // mergeTencentRemoteReports adds up dev's reports (one per chunk) into the
 // section and its per-day totals.
 func mergeTencentRemoteReports(s ProfitTencent, reports []tencentProfitReport) (ProfitTencent, map[string]tencentProfitAmount) {
@@ -186,9 +201,12 @@ func mergeTencentRemoteReports(s ProfitTencent, reports []tencentProfitReport) (
 				Vendor: l.Vendor, Account: l.Account, AccountName: l.AccountName})
 		}
 		r := &(*rows)[i]
+		gross, loss := tencentGrossLoss(l.tencentProfitAmount)
 		r.UsedUSD += l.UsedUSD
 		r.CostUSD += l.CostUSD
-		r.RevenueUSD += l.RevenueUSD
+		r.GrossRevenueUSD += gross
+		r.LossUSD += loss
+		r.RevenueUSD += gross - loss
 		r.MissingCost = r.MissingCost || l.MissingCost
 		r.MissingDiscount = r.MissingDiscount || l.MissingDiscount
 		if l.UnitPriceCNY != nil {
@@ -199,13 +217,17 @@ func mergeTencentRemoteReports(s ProfitTencent, reports []tencentProfitReport) (
 	missingDiscount := map[string]int{}
 	for _, rep := range reports {
 		s.Warnings = append(s.Warnings, rep.Warnings...)
+		s.LossRate = rep.LossRate
 		for _, d := range rep.Daily {
+			gross, loss := tencentGrossLoss(d.tencentProfitAmount)
 			a := perDay[d.Date]
-			a.add(d.UsedUSD, d.CostUSD, d.RevenueUSD)
+			a.add(d.UsedUSD, d.CostUSD, gross, loss)
 			perDay[d.Date] = a
 			s.UsedUSD += d.UsedUSD
 			s.CostUSD += d.CostUSD
-			s.RevenueUSD += d.RevenueUSD
+			s.GrossRevenueUSD += gross
+			s.LossUSD += loss
+			s.RevenueUSD += gross - loss
 		}
 		for _, l := range rep.ByChannel {
 			addRow(&s.ByChannel, "c|", l)
@@ -245,9 +267,11 @@ func mergeTencentRemoteReports(s ProfitTencent, reports []tencentProfitReport) (
 		for i := range rows {
 			r := &rows[i]
 			finish(&r.UsedUSD, &r.CostUSD, &r.RevenueUSD, &r.ProfitUSD, &r.ProfitRate)
+			r.GrossRevenueUSD, r.LossUSD = roundTo(r.GrossRevenueUSD, 4), roundTo(r.LossUSD, 4)
 		}
 	}
 	finish(&s.UsedUSD, &s.CostUSD, &s.RevenueUSD, &s.ProfitUSD, &s.ProfitRate)
+	s.GrossRevenueUSD, s.LossUSD = roundTo(s.GrossRevenueUSD, 4), roundTo(s.LossUSD, 4)
 	return s, perDay
 }
 

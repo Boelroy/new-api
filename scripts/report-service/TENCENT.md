@@ -50,6 +50,7 @@ report-service 里给腾讯结算用的一站式页面（frontend-v3 `/tencent-u
 - 号成本：`rs_tencent_account_cost`（platform + account_id，`unit_price_cny` = 每 1 USD 原价用量对应的人民币成本，口径同 `remote_channel_meta.unit_price_cny`）。成本 USD = 原价 USD × unit_price_cny ÷ 系统汇率（`supplier_fx_rate`）。号 = 账号 1 / 账号 2 的门户账号 id、CCMax 的 remote_account_id。
 - 渠道折扣：`rs_tencent_channel_discount`（vendor + effective_date），USD→USD 乘数，收入 USD = 原价 USD × 当天生效的折扣；某天没有设置时沿用最近一个 ≤ 当天的值，第一条之前的日子算缺折扣。渠道 = 用量日报 / 月对账的厂商（C 列）。
 - 缺成本的号、缺折扣的日子按 0 计入，并在接口与页面上单独列出。
+- 磨损：下游回款要承担账期、换汇、开票的磨损。毛收入 = 原价 USD × 折扣，磨损 = 毛收入 × 磨损率，实际收入（`revenue_usd`）= 毛收入 − 磨损；利润、利润率都按实际收入算。磨损率存 `report_config.tencent_profit_loss_rate`（小数，默认 0.105），超管在「成本与折扣」页修改，下一次请求即生效（`GET/PUT /api/tencent/profit/settings`）。各层金额都带 `gross_revenue_usd`、`loss_usd`，报告顶层有 `loss_rate`。只影响内部利润口径，月对账单金额不变。
 - 用量缓存 `rs_tencent_usage_cache` 现按号存每日原价（`version` = 2）；旧版缓存会被当作未计算并自动重算。月对账结果不受影响。
 - 接口（超管 / X-API-Key）：`GET /api/tencent/profit?from=YYYY-MM-DD&to=YYYY-MM-DD`（默认本月 1 日到今天，最多 93 天）返回每日、按来源 / 渠道 / 号的 used / cost / revenue / profit USD 与利润率，以及 `missing_cost`、`missing_discount`、`warnings`（某月还在计算时 `computing` = true）；`GET /api/tencent/costs?month=`、`PUT /api/tencent/costs`（批量，`unit_price_cny: null` 清除）、`PUT /api/tencent/discounts`、`DELETE /api/tencent/discounts?vendor=&effective_date=`。
 - 页面：v3 `/tencent-costs`「腾讯一站 · 成本与折扣」。
@@ -59,4 +60,5 @@ report-service 里给腾讯结算用的一站式页面（frontend-v3 `/tencent-u
 - prod 的利润报表（`/api/profit/daily`，v1 前端 Profit 页）通过 HTTP 调 dev 的 `GET /api/tencent/profit?from=&to=`，带 `X-API-Key`；超过 90 天的区间分段请求，整体 20 秒超时。
 - 配置：超管在 Settings → General 的「利润报表 · 腾讯一站」卡片填 dev 地址和 dev 的 REPORT_API_KEY（`report_config`：`tencent_remote_base_url`、`tencent_remote_api_key_enc`，key 加密保存，接口只返回是否已设置）。接口 `GET/PUT /api/profit/tencent-remote`（仅利润报表启用时挂载）。
 - 汇总：「腾讯一站 毛利」分区按渠道 / 号列出 used / cost / revenue / profit / 毛利率（毛利率 = 毛利 ÷ 用量，与报表其他部分一致），每日数字并入每日明细与顶部合计，by_tag 多一个 `腾讯一站`（source `tencent`）。成本直接用 dev 返回的成本 USD，prod 不再换汇。日期按 dev 的北京日，直接按日期字符串并入。
+- 磨损：收入取 dev 返回的实际收入，并透传毛收入、磨损和 dev 的磨损率；dev 是没有这些字段的旧版本时按毛收入 = 收入、磨损 = 0 处理。
 - 降级：未配置时不出分区；dev 报错、key 错或超时时分区只显示错误，不计入合计，其余报表照常。

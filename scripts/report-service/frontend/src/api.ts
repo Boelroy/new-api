@@ -175,7 +175,9 @@ export type ProfitTencentRow = {
   missing_discount: boolean
   used_usd: number
   cost_usd: number
-  revenue_usd: number
+  gross_revenue_usd?: number // absent from older responses
+  loss_usd?: number
+  revenue_usd: number // actual: gross less loss
   profit_usd: number
   profit_rate: number
 }
@@ -187,9 +189,12 @@ export type ProfitTencent = {
   error?: string
   computing: boolean
   warnings: string[]
+  loss_rate?: number // dev's 磨损率; 0 when dev predates it
   used_usd: number
   cost_usd: number
-  revenue_usd: number
+  gross_revenue_usd?: number
+  loss_usd?: number
+  revenue_usd: number // actual: gross less loss
   profit_usd: number
   profit_rate: number
   by_channel: ProfitTencentRow[]

@@ -14,13 +14,19 @@ vi.mock('../../components/Layout', () => ({
   ),
 }))
 
-const amount = (used: number, cost: number, revenue: number): TencentProfitAmount => ({
-  used_usd: used,
-  cost_usd: cost,
-  revenue_usd: revenue,
-  profit_usd: revenue - cost,
-  profit_rate: revenue ? (revenue - cost) / revenue : 0,
-})
+// gross less the 10.5% loss is the revenue.
+const amount = (used: number, cost: number, gross: number): TencentProfitAmount => {
+  const revenue = gross * (1 - 0.105)
+  return {
+    used_usd: used,
+    cost_usd: cost,
+    gross_revenue_usd: gross,
+    loss_usd: gross * 0.105,
+    revenue_usd: revenue,
+    profit_usd: revenue - cost,
+    profit_rate: revenue ? (revenue - cost) / revenue : 0,
+  }
+}
 
 const costs: TencentCostsResponse = {
   month: '2026-12',
@@ -37,9 +43,9 @@ const costs: TencentCostsResponse = {
     { vendor: 'zhipu', used_usd: 25, current_discount: 0.9, history: [{ effective_date: '2026-11-01', discount: 0.9, updated_at: 1 }], missing: false, missing_days: [] },
   ],
   profit: {
-    from: '2026-12-01', to: '2026-12-02', fx_rate: 7, days: ['2026-12-01', '2026-12-02'], daily: [],
-    total: amount(31, 1.2, 22.5), by_platform: [], by_account: [],
-    by_channel: [{ key: 'zhipu', label: 'zhipu', vendor: 'zhipu', missing_cost: true, missing_discount: false, daily: [], ...amount(25, 0, 22.5) }],
+    from: '2026-12-01', to: '2026-12-02', fx_rate: 7, loss_rate: 0.105, days: ['2026-12-01', '2026-12-02'], daily: [],
+    total: amount(31, 1.2, 20), by_platform: [], by_account: [],
+    by_channel: [{ key: 'zhipu', label: 'zhipu', vendor: 'zhipu', missing_cost: true, missing_discount: false, daily: [], ...amount(25, 0, 20) }],
     missing_cost: [], missing_discount: [], warnings: [],
   },
 }
@@ -75,7 +81,12 @@ describe('腾讯一站 · 成本与折扣', () => {
     expect(alert).toHaveTextContent('1 个渠道有未被折扣覆盖的日期')
     const accounts = screen.getByLabelText('号成本')
     expect(within(accounts).getAllByText('缺成本')).toHaveLength(2)
-    expect(within(screen.getByLabelText('本月利润')).getByText('U 31.00')).toBeInTheDocument()
+    const stats = screen.getByLabelText('本月利润')
+    expect(within(stats).getByText('U 31.00')).toBeInTheDocument()
+    // U first: gross, the 10.5% loss, actual revenue.
+    for (const [title, value] of [['毛收入', 'U 20.00'], ['磨损 10.5%', 'U 2.10'], ['实际收入', 'U 17.90']]) {
+      expect(within(stats).getByText(title).nextElementSibling).toHaveTextContent(value)
+    }
     expect(screen.getByText('缺折扣 2 天（自 2026-12-01）')).toBeInTheDocument()
 
     // Only the missing ones, all selected, one price.
@@ -102,5 +113,13 @@ describe('腾讯一站 · 成本与折扣', () => {
       url: '/api/tencent/discounts',
       body: { items: [{ vendor: 'ConfluxCC', effective_date: '2026-12-01', discount: 0.5 }] },
     })
+
+    // The loss rate is entered as a percentage and stored as a fraction.
+    const loss = screen.getByLabelText('磨损率')
+    expect(loss).toHaveTextContent('当前磨损率 10.5%')
+    await user.type(within(loss).getByLabelText('磨损率（%）'), '12')
+    await user.click(within(loss).getByRole('button', { name: '修改磨损率' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(3))
+    expect(calls.filter((c) => c.method === 'PUT')[2]).toEqual({ method: 'PUT', url: '/api/tencent/profit/settings', body: { loss_rate: 0.12 } })
   })
 })
