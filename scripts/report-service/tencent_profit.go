@@ -8,9 +8,14 @@ package main
 //     as remote_channel_meta.unit_price_cny: cost USD = used USD ×
 //     unit_price_cny ÷ fx.
 //   - 渠道折扣: every channel (the vendor, the statement's column C) has a
-//     downstream discount, USD → USD: revenue USD = used USD × discount. A
-//     discount holds from its effective date until the next one, as
-//     remote_downstream_daily.
+//     downstream discount, USD → USD: gross revenue USD = used USD ×
+//     discount. A discount holds from its effective date until the next one,
+//     as remote_downstream_daily.
+//   - 磨损: what payment terms, currency exchange and invoicing take off the
+//     gross revenue, a rate set online (cfgTencentProfitLossRate, default
+//     10.5%): loss = gross × rate, revenue = gross − loss. Profit and profit
+//     rate are on that actual revenue. The statement to Tencent is not
+//     affected.
 //
 // Used USD is the original RMB at the system fx rate (supplierFxRate), and
 // cost is converted at the same rate, so a caller (prod's profit report,
@@ -23,6 +28,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +37,24 @@ import (
 
 // tencentProfitMaxDays bounds one profit query.
 const tencentProfitMaxDays = 93
+
+const (
+	// cfgTencentProfitLossRate is the 磨损率 (a fraction) taken off the gross
+	// downstream revenue.
+	cfgTencentProfitLossRate = "tencent_profit_loss_rate"
+	// tencentDefaultLossRate applies until a rate is set.
+	tencentDefaultLossRate = 0.105
+)
+
+// tencentProfitLossRate is the 磨损率 in force, read on every report so a
+// change applies at once.
+func tencentProfitLossRate() float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(supplierConfigGet(cfgTencentProfitLossRate)), 64)
+	if err != nil || v < 0 || v >= 1 {
+		return tencentDefaultLossRate
+	}
+	return v
+}
 
 // tencentAccountKey names an account on a platform.
 type tencentAccountKey struct {
@@ -65,19 +89,24 @@ func tencentDiscountOn(history []tencentDatedDiscount, day string) (float64, boo
 	return history[i-1].Discount, true
 }
 
-// tencentProfitAmount is used, cost, revenue and profit in USD.
+// tencentProfitAmount is used, cost, revenue and profit in USD. RevenueUSD
+// is the actual revenue, GrossRevenueUSD less LossUSD.
 type tencentProfitAmount struct {
-	UsedUSD    float64 `json:"used_usd"`
-	CostUSD    float64 `json:"cost_usd"`
-	RevenueUSD float64 `json:"revenue_usd"`
-	ProfitUSD  float64 `json:"profit_usd"`
-	ProfitRate float64 `json:"profit_rate"` // (revenue - cost) / revenue
+	UsedUSD         float64 `json:"used_usd"`
+	CostUSD         float64 `json:"cost_usd"`
+	GrossRevenueUSD float64 `json:"gross_revenue_usd"`
+	LossUSD         float64 `json:"loss_usd"`
+	RevenueUSD      float64 `json:"revenue_usd"`
+	ProfitUSD       float64 `json:"profit_usd"`
+	ProfitRate      float64 `json:"profit_rate"` // (revenue - cost) / revenue
 }
 
-func (a *tencentProfitAmount) add(used, cost, revenue float64) {
+func (a *tencentProfitAmount) add(used, cost, gross, loss float64) {
 	a.UsedUSD += used
 	a.CostUSD += cost
-	a.RevenueUSD += revenue
+	a.GrossRevenueUSD += gross
+	a.LossUSD += loss
+	a.RevenueUSD += gross - loss
 	a.ProfitUSD = a.RevenueUSD - a.CostUSD
 	a.ProfitRate = 0
 	if a.RevenueUSD != 0 {
@@ -132,6 +161,7 @@ type tencentProfitReport struct {
 	From            string                   `json:"from"`
 	To              string                   `json:"to"`
 	FxRate          float64                  `json:"fx_rate"`
+	LossRate        float64                  `json:"loss_rate"` // 磨损率 taken off the gross revenue
 	Days            []string                 `json:"days"`
 	Daily           []tencentProfitDay       `json:"daily"`
 	Total           tencentProfitAmount      `json:"total"`
@@ -144,11 +174,11 @@ type tencentProfitReport struct {
 }
 
 // buildTencentProfit prices the usage rows of days (others are skipped) with
-// the account costs and channel discounts. Lines are in platform order, then
-// by vendor / account.
+// the account costs, channel discounts and the loss rate. Lines are in
+// platform order, then by vendor / account.
 func buildTencentProfit(rows []tencentUsageRow, days []string, costs map[tencentAccountKey]tencentAccountCost,
-	discounts map[string][]tencentDatedDiscount, labels map[string]string, fx float64) tencentProfitReport {
-	r := tencentProfitReport{Days: days, FxRate: fx, Daily: make([]tencentProfitDay, len(days)),
+	discounts map[string][]tencentDatedDiscount, labels map[string]string, fx, lossRate float64) tencentProfitReport {
+	r := tencentProfitReport{Days: days, FxRate: fx, LossRate: lossRate, Daily: make([]tencentProfitDay, len(days)),
 		ByPlatform: []tencentProfitLine{}, ByChannel: []tencentProfitLine{}, ByAccount: []tencentProfitLine{},
 		MissingCost: []tencentMissingCost{}, MissingDiscount: []tencentMissingDiscount{}, Warnings: []string{}}
 	if len(days) > 0 {
@@ -187,7 +217,8 @@ func buildTencentProfit(rows []tencentUsageRow, days []string, costs map[tencent
 			cost = used * c.UnitPriceCNY / fx
 		}
 		discount, hasDiscount := tencentDiscountOn(discounts[row.Vendor], row.Day)
-		revenue := used * discount
+		gross := used * discount
+		loss := gross * lossRate
 
 		platformLabel := cmp.Or(labels[row.Platform], row.Platform)
 		p := line(&r.ByPlatform, "p|"+row.Platform, func(l *tencentProfitLine) {
@@ -211,13 +242,13 @@ func buildTencentProfit(rows []tencentUsageRow, days []string, costs map[tencent
 			acct.Vendor += ", " + row.Vendor
 		}
 		for _, l := range []*tencentProfitLine{p, ch, acct} {
-			l.add(used, cost, revenue)
-			l.Daily[di].add(used, cost, revenue)
+			l.add(used, cost, gross, loss)
+			l.Daily[di].add(used, cost, gross, loss)
 			l.MissingCost = l.MissingCost || !hasCost
 			l.MissingDiscount = l.MissingDiscount || !hasDiscount
 		}
-		r.Daily[di].add(used, cost, revenue)
-		r.Total.add(used, cost, revenue)
+		r.Daily[di].add(used, cost, gross, loss)
+		r.Total.add(used, cost, gross, loss)
 
 		if !hasCost {
 			i, ok := missingCost[ak]
@@ -360,7 +391,7 @@ func tencentProfitBetween(from, to time.Time) (tencentProfitReport, bool, error)
 	if err != nil {
 		return tencentProfitReport{}, false, err
 	}
-	r := buildTencentProfit(rows, days, costs, discounts, tencentPlatformLabels(), supplierFxRate())
+	r := buildTencentProfit(rows, days, costs, discounts, tencentPlatformLabels(), supplierFxRate(), tencentProfitLossRate())
 	r.From, r.To = from.Format("2006-01-02"), to.Format("2006-01-02")
 	r.Warnings = warnings
 	return r, computing, nil
@@ -669,4 +700,30 @@ func handleTencentDiscountDelete(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// handleTencentProfitSettingsGet shows the 磨损率 in force.
+func handleTencentProfitSettingsGet(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"loss_rate": tencentProfitLossRate(), "default_loss_rate": tencentDefaultLossRate})
+}
+
+// handleTencentProfitSettingsSet stores {loss_rate} (a fraction in [0, 1));
+// the next report uses it.
+func handleTencentProfitSettingsSet(c *gin.Context) {
+	var body struct {
+		LossRate *float64 `json:"loss_rate"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.LossRate == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
+		return
+	}
+	if *body.LossRate < 0 || *body.LossRate >= 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "磨损率须在 0–1 之间（如 0.105 表示 10.5%）"})
+		return
+	}
+	if err := supplierConfigSet(cfgTencentProfitLossRate, strconv.FormatFloat(*body.LossRate, 'f', -1, 64)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	handleTencentProfitSettingsGet(c)
 }

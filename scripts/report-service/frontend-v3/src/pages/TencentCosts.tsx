@@ -9,7 +9,9 @@ import { api, type TencentCostAccount, type TencentCostChannel, type TencentCost
 // 腾讯一站 · 成本与折扣 — what each account (号) costs and what each channel
 // (厂商) is sold at, for the profit report: cost USD = used USD × 成本单价 ÷
 // 汇率, revenue USD = used USD × the channel's discount in force that day
-// (a discount holds from its date until the next). Accounts and channels used
+// (a discount holds from its date until the next), less the 磨损率 (payment
+// terms, exchange, invoicing): actual revenue = gross × (1 − 磨损率), which
+// profit is on. Accounts and channels used
 // this month without a cost / discount are flagged: they count 0, which would
 // overstate the margin. Amounts lead with U.
 
@@ -75,18 +77,60 @@ export default function TencentCosts() {
 
       {data && (
         <>
-          <section aria-label="本月利润" className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <section aria-label="本月利润" className="mb-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
             <Stat title="原价用量" value={`U ${fmt(data.profit.total.used_usd)}`} />
             <Stat title="成本" value={`U ${fmt(data.profit.total.cost_usd)}`} />
-            <Stat title="收入" value={`U ${fmt(data.profit.total.revenue_usd)}`} />
+            <Stat title="毛收入" value={`U ${fmt(data.profit.total.gross_revenue_usd)}`} />
+            <Stat title={`磨损 ${pct(data.profit.loss_rate)}`} value={`U ${fmt(data.profit.total.loss_usd)}`} />
+            <Stat title="实际收入" value={`U ${fmt(data.profit.total.revenue_usd)}`} />
             <Stat title="利润" value={`U ${fmt(data.profit.total.profit_usd)}`} />
             <Stat title="利润率" value={pct(data.profit.total.profit_rate)} />
           </section>
+          <LossRateCard lossRate={data.profit.loss_rate} onSaved={() => void load()} />
           <AccountsCard accounts={data.accounts} platforms={data.platforms} onSaved={() => void load()} />
           <ChannelsCard channels={data.channels} profit={Object.fromEntries(data.profit.by_channel.map((l) => [l.vendor ?? '', l]))} onSaved={() => void load()} />
         </>
       )}
     </Layout>
+  )
+}
+
+// LossRateCard shows and sets the 磨损率; reports use it at once.
+function LossRateCard(props: { lossRate: number; onSaved: () => void }) {
+  const [value, setValue] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function save() {
+    const pctValue = Number(value)
+    if (value.trim() === '' || !Number.isFinite(pctValue) || pctValue < 0 || pctValue >= 100) {
+      toast.error('磨损率须为 0–100 之间的百分数（如 10.5）')
+      return
+    }
+    setSaving(true)
+    try {
+      await api.setTencentProfitSettings(pctValue / 100)
+      toast.success('磨损率已保存')
+      setValue('')
+      props.onSaved()
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section aria-label="磨损率" className="card mb-4 flex flex-wrap items-center gap-3 p-3 text-xs">
+      <span className="text-muted-foreground">
+        实际收入 = 毛收入（原价 USD × 渠道折扣）− 磨损（毛收入 × 磨损率，账期 / 换汇 / 开票）；利润与利润率按实际收入计算。当前磨损率{' '}
+        <b className="text-foreground">{pct(props.lossRate)}</b>
+      </span>
+      <Input aria-label="磨损率（%）" className="h-7 w-24" placeholder="如 10.5" value={value} onChange={(e) => setValue(e.target.value)} />
+      <span className="text-muted-foreground">%</span>
+      <Button size="sm" disabled={saving} onClick={() => void save()}>
+        修改磨损率
+      </Button>
+    </section>
   )
 }
 
@@ -315,7 +359,7 @@ function ChannelsCard(props: { channels: TencentCostChannel[]; profit: Record<st
 
   return (
     <section className="card overflow-hidden p-0" aria-label="渠道折扣">
-      <div className="border-b border-border px-4 py-2.5 text-sm font-semibold">渠道折扣（收入 = 原价 USD × 折扣，按生效日期沿用）</div>
+      <div className="border-b border-border px-4 py-2.5 text-sm font-semibold">渠道折扣（毛收入 = 原价 USD × 折扣，按生效日期沿用；实际收入再扣磨损）</div>
       <div className="flex flex-wrap items-end gap-3 border-b border-border px-4 py-3">
         <label className="space-y-1.5">
           <span className="block text-xs text-muted-foreground">渠道</span>
@@ -342,7 +386,7 @@ function ChannelsCard(props: { channels: TencentCostChannel[]; profit: Record<st
         <table className="w-full text-left text-xs">
           <thead className="bg-muted/50 text-muted-foreground">
             <tr>
-              {['渠道', '本月原价用量', '本月收入', '当前折扣', '折扣历史'].map((h) => (
+              {['渠道', '本月原价用量', '毛收入', '磨损', '实际收入', '当前折扣', '折扣历史'].map((h) => (
                 <th key={h} className="whitespace-nowrap px-3 py-2 font-medium">
                   {h}
                 </th>
@@ -352,7 +396,7 @@ function ChannelsCard(props: { channels: TencentCostChannel[]; profit: Record<st
           <tbody>
             {props.channels.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-3 py-6 text-center text-muted-foreground">
+                <td colSpan={7} className="px-3 py-6 text-center text-muted-foreground">
                   本月没有渠道用量。
                 </td>
               </tr>
@@ -361,6 +405,8 @@ function ChannelsCard(props: { channels: TencentCostChannel[]; profit: Record<st
                 <tr key={c.vendor} className={c.missing ? 'border-t border-border bg-destructive/5' : 'border-t border-border'}>
                   <td className="px-3 py-1.5 font-medium">{c.vendor}</td>
                   <td className="whitespace-nowrap px-3 py-1.5 tnum">U {fmt(c.used_usd)}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 tnum">U {fmt(props.profit[c.vendor]?.gross_revenue_usd ?? 0)}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 tnum">U {fmt(props.profit[c.vendor]?.loss_usd ?? 0)}</td>
                   <td className="whitespace-nowrap px-3 py-1.5 tnum">U {fmt(props.profit[c.vendor]?.revenue_usd ?? 0)}</td>
                   <td className="whitespace-nowrap px-3 py-1.5">
                     {c.current_discount == null ? '未设置' : c.current_discount}

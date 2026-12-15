@@ -999,6 +999,8 @@ func registerTencentRoutes(api *gin.RouterGroup) {
 	g := api.Group("/tencent", requireRole(minSuperAdminRole))
 	g.POST("/usage/refresh", handleTencentUsageRefresh)
 	g.GET("/profit", handleTencentProfit)
+	g.GET("/profit/settings", handleTencentProfitSettingsGet)
+	g.PUT("/profit/settings", handleTencentProfitSettingsSet)
 	g.GET("/costs", handleTencentCostsGet)
 	g.PUT("/costs", handleTencentCostsSet)
 	g.PUT("/discounts", handleTencentDiscountsSet)

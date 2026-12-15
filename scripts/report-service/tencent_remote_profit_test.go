@@ -17,16 +17,17 @@ import (
 
 // dev's reports of consecutive chunks add up: days, channel and account
 // rows (by key), the missing lists; profit rate is profit ÷ used, as the
-// rest of the profit report.
+// rest of the profit report. Gross revenue and loss add up too; a dev that
+// predates the loss rate sends neither, and its revenue counts as gross.
 func TestTencentRemoteProfitMerge(t *testing.T) {
 	line := func(key string, used, cost, revenue float64, missingCost bool) tencentProfitLine {
 		l := tencentProfitLine{Key: key, Label: key, MissingCost: missingCost}
-		l.add(used, cost, revenue)
+		l.add(used, cost, revenue, 0)
 		return l
 	}
 	day := func(date string, used, cost, revenue float64) tencentProfitDay {
 		d := tencentProfitDay{Date: date}
-		d.add(used, cost, revenue)
+		d.add(used, cost, revenue, 0)
 		return d
 	}
 	price := 3.5
@@ -59,6 +60,23 @@ func TestTencentRemoteProfitMerge(t *testing.T) {
 	assert.Equal(t, []tencentMissingDiscount{{Vendor: "anthropic", Days: []string{"2026-09-30", "2026-10-01"}, UsedUSD: 3}}, s.MissingDiscount)
 	assert.Len(t, s.MissingCost, 1)
 	assert.Equal(t, []string{"2026-09：w"}, s.Warnings)
+
+	// A chunk with 10.5% loss next to one from an old dev without the fields.
+	var old tencentProfitReport
+	require.NoError(t, json.Unmarshal([]byte(`{"daily":[{"date":"2026-10-01","used_usd":20,"cost_usd":0,"revenue_usd":10,"profit_usd":10}],
+		"by_channel":[{"key":"zhipu","label":"zhipu","used_usd":20,"revenue_usd":10,"daily":[]}],"by_account":[],"missing_cost":[],"missing_discount":[]}`), &old))
+	withLoss := tencentProfitReport{LossRate: 0.105,
+		Daily:     []tencentProfitDay{{Date: "2026-09-30"}},
+		ByChannel: []tencentProfitLine{{Key: "zhipu", Label: "zhipu"}}}
+	withLoss.Daily[0].add(10, 4, 8, 0.84)
+	withLoss.ByChannel[0].add(10, 4, 8, 0.84)
+	s, perDay = mergeTencentRemoteReports(ProfitTencent{Warnings: []string{}, ByChannel: []ProfitTencentRow{}, ByAccount: []ProfitTencentRow{},
+		MissingCost: []tencentMissingCost{}, MissingDiscount: []tencentMissingDiscount{}}, []tencentProfitReport{withLoss, old})
+	assert.Equal(t, []any{30.0, 4.0, 18.0, 0.84, 17.16, 13.16, roundTo(13.16/30, 4)},
+		[]any{s.UsedUSD, s.CostUSD, s.GrossRevenueUSD, s.LossUSD, s.RevenueUSD, s.ProfitUSD, s.ProfitRate})
+	assert.Equal(t, []any{18.0, 0.84, 17.16}, []any{s.ByChannel[0].GrossRevenueUSD, s.ByChannel[0].LossUSD, s.ByChannel[0].RevenueUSD})
+	assert.Equal(t, 10.0, perDay["2026-10-01"].GrossRevenueUSD)
+	assert.InDelta(t, 7.16, perDay["2026-09-30"].RevenueUSD, 1e-9)
 }
 
 // Long ranges go to dev in chunks within its per-query limit.
@@ -165,10 +183,14 @@ func TestProfitDailyTencent(t *testing.T) {
 	tc := s.Tencent
 	require.True(t, tc.Configured)
 	require.Empty(t, tc.Error)
-	// 296 RMB at 7; cost: 1002's 130 RMB at 7 ÷ 7; revenue: zhipu 170 RMB × 0.8.
+	// 296 RMB at 7; cost: 1002's 130 RMB at 7 ÷ 7; gross revenue: zhipu 170
+	// RMB × 0.8, less dev's default 10.5% loss.
 	assert.InDelta(t, 296.0/7, tc.UsedUSD, 1e-3)
 	assert.InDelta(t, 130.0/7, tc.CostUSD, 1e-3)
-	assert.InDelta(t, 170.0*0.8/7, tc.RevenueUSD, 1e-3)
+	assert.Equal(t, 0.105, tc.LossRate)
+	assert.InDelta(t, 170.0*0.8/7, tc.GrossRevenueUSD, 1e-3)
+	assert.InDelta(t, 170.0*0.8/7*0.105, tc.LossUSD, 1e-3)
+	assert.InDelta(t, 170.0*0.8/7*0.895, tc.RevenueUSD, 1e-3)
 	assert.Len(t, tc.ByChannel, 3)
 	assert.Len(t, tc.ByAccount, 5)
 	assert.Len(t, tc.MissingCost, 4)
@@ -181,7 +203,7 @@ func TestProfitDailyTencent(t *testing.T) {
 		days[d.Date] = d
 	}
 	assert.InDelta(t, 100.0/7, days["2026-10-15"].UsedUSD, 1e-3)
-	assert.InDelta(t, 80.0/7, days["2026-10-15"].RevenueUSD, 1e-3)
+	assert.InDelta(t, 80.0/7*0.895, days["2026-10-15"].RevenueUSD, 1e-3)
 	require.Len(t, s.ByTag, 1)
 	assert.Equal(t, []any{"腾讯一站", "tencent", 5}, []any{s.ByTag[0].Tag, s.ByTag[0].Source, s.ByTag[0].KeyCount})
 	code, body = call(http.MethodGet, "/api/profit/tencent-remote", "")

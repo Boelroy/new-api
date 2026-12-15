@@ -1193,7 +1193,7 @@ function TencentSection({ tencent }: { tencent: ProfitTencent }) {
         <div>
           <div className="text-sm font-semibold">腾讯一站 毛利 <span className="text-[10px] text-gray-400 font-normal">（已计入顶部合计）</span></div>
           <div className="mono-label mt-0.5">
-            used = ${tencent.used_usd.toFixed(2)} · cost = ${tencent.cost_usd.toFixed(2)} · revenue = ${tencent.revenue_usd.toFixed(2)} · profit = <span className={tencent.profit_usd >= 0 ? 'text-emerald-600' : 'text-rose-700'}>${tencent.profit_usd.toFixed(2)}</span>
+            used = ${tencent.used_usd.toFixed(2)} · cost = ${tencent.cost_usd.toFixed(2)} · 毛收入 = ${(tencent.gross_revenue_usd ?? tencent.revenue_usd).toFixed(2)} · 磨损 {fmtPct(tencent.loss_rate ?? 0)} = ${(tencent.loss_usd ?? 0).toFixed(2)} · 实际收入 = ${tencent.revenue_usd.toFixed(2)} · profit = <span className={tencent.profit_usd >= 0 ? 'text-emerald-600' : 'text-rose-700'}>${tencent.profit_usd.toFixed(2)}</span>
           </div>
         </div>
         <div className="flex gap-1 text-xs">
@@ -1225,7 +1225,9 @@ function TencentSection({ tencent }: { tencent: ProfitTencent }) {
               {view === 'account' && <th className="px-3 py-2 text-right mono-label">成本单价 ¥</th>}
               <th className="px-3 py-2 text-right mono-label">用量 USD</th>
               <th className="px-3 py-2 text-right mono-label">上游成本 USD</th>
-              <th className="px-3 py-2 text-right mono-label">下游收入 USD</th>
+              <th className="px-3 py-2 text-right mono-label">毛收入 USD</th>
+              <th className="px-3 py-2 text-right mono-label">磨损 USD</th>
+              <th className="px-3 py-2 text-right mono-label">实际收入 USD</th>
               <th className="px-3 py-2 text-right mono-label">毛利 USD</th>
               <th className="px-3 py-2 text-right mono-label">毛利率</th>
             </tr>
@@ -1242,19 +1244,21 @@ function TencentSection({ tencent }: { tencent: ProfitTencent }) {
                 {view === 'account' && <td className="px-3 py-1.5 text-right tabular-nums">{r.unit_price_cny != null ? r.unit_price_cny : '—'}</td>}
                 <td className="px-3 py-1.5 text-right tabular-nums">{r.used_usd.toFixed(2)}</td>
                 <td className="px-3 py-1.5 text-right tabular-nums text-rose-600">{r.cost_usd.toFixed(4)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-gray-500">{(r.gross_revenue_usd ?? r.revenue_usd).toFixed(4)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums text-gray-500">{(r.loss_usd ?? 0).toFixed(4)}</td>
                 <td className="px-3 py-1.5 text-right tabular-nums text-blue-600">{r.revenue_usd.toFixed(4)}</td>
                 <td className={`px-3 py-1.5 text-right tabular-nums ${r.profit_usd >= 0 ? 'text-emerald-600' : 'text-rose-700'}`}>{r.profit_usd.toFixed(4)}</td>
                 <td className={`px-3 py-1.5 text-right tabular-nums ${r.profit_rate >= 0 ? '' : 'text-rose-700'}`}>{fmtPct(r.profit_rate)}</td>
               </tr>
             ))}
             {rows.length === 0 && (
-              <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">本期腾讯一站没有用量。</td></tr>
+              <tr><td colSpan={10} className="px-3 py-6 text-center text-gray-400">本期腾讯一站没有用量。</td></tr>
             )}
           </tbody>
         </table>
       </div>
       <div className="px-4 py-2 text-[10px] text-gray-400 border-t border-gray-100">
-        数据来自腾讯一站（dev）：用量为原价，成本 = 原价 × 号成本单价 ÷ dev 系统汇率，收入 = 原价 × 渠道折扣（按生效日期沿用）；日期按北京时间。成本与折扣在 dev 的「腾讯一站 · 成本与折扣」页维护。
+        数据来自腾讯一站（dev）：用量为原价，成本 = 原价 × 号成本单价 ÷ dev 系统汇率，毛收入 = 原价 × 渠道折扣（按生效日期沿用），实际收入 = 毛收入 − 磨损（毛收入 × 磨损率，账期 / 换汇 / 开票），毛利按实际收入计；日期按北京时间。成本、折扣与磨损率在 dev 的「腾讯一站 · 成本与折扣」页维护。
       </div>
     </div>
   )

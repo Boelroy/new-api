@@ -2591,6 +2591,16 @@ export const api = {
       body: JSON.stringify({ items }),
     }),
 
+  // The 磨损率 taken off the gross downstream revenue (a fraction).
+  tencentProfitSettings: () => request<{ loss_rate: number; default_loss_rate: number }>('/api/tencent/profit/settings'),
+
+  setTencentProfitSettings: (lossRate: number) =>
+    request<{ loss_rate: number; default_loss_rate: number }>('/api/tencent/profit/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loss_rate: lossRate }),
+    }),
+
   deleteTencentDiscount: (vendor: string, effectiveDate: string) =>
     request<{ ok: boolean }>(
       `/api/tencent/discounts?vendor=${encodeURIComponent(vendor)}&effective_date=${encodeURIComponent(effectiveDate)}`,
@@ -3166,9 +3176,13 @@ export type TencentUsageResponse = {
 }
 
 // USD figures of the profit report (used = original price).
+// revenue_usd is the actual revenue: gross_revenue_usd less loss_usd (the
+// 磨损 of payment terms, exchange and invoicing).
 export type TencentProfitAmount = {
   used_usd: number
   cost_usd: number
+  gross_revenue_usd: number
+  loss_usd: number
   revenue_usd: number
   profit_usd: number
   profit_rate: number
@@ -3192,6 +3206,7 @@ export type TencentProfitReport = {
   from: string
   to: string
   fx_rate: number
+  loss_rate: number
   days: string[]
   daily: (TencentProfitAmount & { date: string })[]
   total: TencentProfitAmount
