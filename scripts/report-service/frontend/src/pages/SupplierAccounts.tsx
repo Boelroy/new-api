@@ -4,6 +4,7 @@ import Layout from '../components/Layout'
 import SupplierRecordLog from '../components/SupplierRecordLog'
 import SupplierSecondary, { SupplierReportCard } from '../components/SupplierSecondary'
 import SummaryCards from '../components/SummaryCards'
+import FailReasonModal, { FailBadge } from '../components/FailReasonModal'
 import { withBase } from '../basePath'
 import {
   api,
@@ -83,8 +84,11 @@ function validAccountProxyUrl(value: string): boolean {
   }
 }
 
-function statusBadge(status: string) {
+// statusBadge renders a metrics status; with onFailClick a 验证失败 badge opens
+// the portal's failure reason.
+function statusBadge(status: string, onFailClick?: () => void) {
   const label = STATUS_LABELS[status] || status || '—'
+  if (status === 'check_fail' && onFailClick) return <FailBadge label={label} onClick={onFailClick} />
   const tone =
     status === 'online'
       ? 'bg-[#E6F4EE] text-success border-[#CDE9DC]'
@@ -168,6 +172,8 @@ function MetricTotalsTable({
 export default function SupplierAccounts() {
   const [params, setParams] = useSearchParams()
   const [isAdmin, setIsAdmin] = useState(false)
+  // 验证失败 account whose portal reason is shown in the modal.
+  const [failTarget, setFailTarget] = useState<{ id: number; alias: string } | null>(null)
   const [secondaryLabel, setSecondaryLabel] = useState('账号 2')
   const visibleTabs = isAdmin ? [...TABS, { id: SECONDARY_TAB as Tab, label: secondaryLabel }] : TABS
   const tab = (visibleTabs.some(t => t.id === params.get('tab')) ? params.get('tab') : 'accounts') as Tab
@@ -1658,7 +1664,13 @@ export default function SupplierAccounts() {
                         )}
                         <td className="py-2 pr-3">{ACCOUNT_TYPE_LABELS[a.account_type] ?? a.account_type}</td>
                         <td className="py-2 pr-3 font-mono text-xs text-gray-500">…{a.key_last8}</td>
-                        <td className="py-2 pr-3">{m ? statusBadge(m.status) : <span className="text-gray-300">—</span>}</td>
+                        <td className="py-2 pr-3">{m ? (
+                            statusBadge(m.status, () =>
+                              setFailTarget({ id: a.remote_account_id, alias: a.alias || `#${a.remote_account_id}` }),
+                            )
+                          ) : (
+                            <span className="text-gray-300">—</span>
+                          )}</td>
                         <td className="py-2 pr-3 text-right tabular-nums">{m?.requests ?? '—'}</td>
                         <td className="py-2 pr-3 text-right tabular-nums">
                           {m?.success_rate != null ? `${m.success_rate}%` : '—'}
@@ -1699,6 +1711,7 @@ export default function SupplierAccounts() {
         </section>
       </div>
       </>)}
+      <FailReasonModal target={failTarget} load={api.supplierAccountFailReason} onClose={() => setFailTarget(null)} />
     </Layout>
   )
 }

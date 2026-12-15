@@ -2714,6 +2714,15 @@ export const api = {
   // begin/end in portal time (UTC+8), "YYYY-MM-DD HH:MM:SS"; >7 days is fetched
   // in segments server-side. cost is RMB, cost_usd at supplier_fx_rate.
   // Admin-only: assign account :id to a report-service user (null clears).
+  // Portal 「查看失败原因」 of a 验证失败 account (portal id), fetched live.
+  // Non-admins may only read accounts they uploaded.
+  supplierAccountFailReason: (id: number) =>
+    request<{ found: boolean; content: string }>(`/api/supplier-account/accounts/${id}/fail-reason`),
+
+  // Same, for a 账号 2 account (admin-only).
+  supplier2FailReason: (id: number) =>
+    request<{ found: boolean; content: string }>(`/api/supplier-account/secondary/accounts/${id}/fail-reason`),
+
   setSupplier2Owner: (id: number, userId: number | null) =>
     request<{ ok: boolean; owner_user_id: number | null; owner_username: string | null }>(
       `/api/supplier-account/secondary/accounts/${id}/owner`,

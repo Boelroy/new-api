@@ -30,6 +30,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -1108,6 +1109,65 @@ func handleSupplierAccountSync(c *gin.Context) {
 
 // handleSupplierAccountSetQuota sets a per-account USD cost cap (0 clears it).
 // Resets the alert cooldown so a lowered/raised quota re-evaluates cleanly.
+// portalCheckFailReason reads the portal's 「查看失败原因」 text for one account
+// through a WEB login session: {found, content}. A portal error comes back as
+// err with the portal's message.
+func portalCheckFailReason(s *portalWebSession, accountID int64) (bool, string, error) {
+	status, body, err := s.proxy(http.MethodGet, fmt.Sprintf("/supplier-account/api/supplier/accounts/%d/check-fail-reason", accountID), nil)
+	if err != nil {
+		return false, "", err
+	}
+	if status != http.StatusOK {
+		return false, "", errors.New(supplierErr(body))
+	}
+	var r struct {
+		Found   bool   `json:"found"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		return false, "", errors.New("unexpected upstream response")
+	}
+	if !r.Found || strings.TrimSpace(r.Content) == "" {
+		return false, "", nil
+	}
+	return true, r.Content, nil
+}
+
+// handleSupplierAccountFailReason returns why portal account :id (our
+// remote_account_id) failed verification, read live from the portal. Admins
+// may read any account; others only accounts they uploaded.
+func handleSupplierAccountFailReason(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid account id"})
+		return
+	}
+	if !callerIsSupplierAdmin(c) {
+		uidAny, _ := c.Get("user_id")
+		uid, _ := uidAny.(int64)
+		var owner int64
+		err := db.QueryRow(`SELECT uploaded_by FROM rs_supplier_account WHERE remote_account_id=$1`, id).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (uid == 0 || owner != uid)) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "account not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	if !supplierWeb.configured() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "supplier account portal not configured"})
+		return
+	}
+	found, content, err := portalCheckFailReason(supplierWeb, id)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"found": found, "content": content})
+}
+
 func handleSupplierAccountSetQuota(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {

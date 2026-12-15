@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import FailReasonModal, { FailBadge } from './FailReasonModal'
 import {
   api,
   type AuthUser,
@@ -245,7 +246,8 @@ function OwnerCell({
 }
 
 // Supplier2AccountTable lists roster rows. With users it adds the admin's
-// editable 归属 column.
+// editable 归属 column; with loadFailReason a 验证失败 (check_fail) status
+// opens the portal's failure reason.
 export function Supplier2AccountTable({
   accounts,
   loading,
@@ -253,6 +255,7 @@ export function Supplier2AccountTable({
   onRefresh,
   users,
   onOwnerSaved,
+  loadFailReason,
 }: {
   accounts: Supplier2Account[]
   loading: boolean
@@ -260,8 +263,10 @@ export function Supplier2AccountTable({
   onRefresh: () => void
   users?: AuthUser[]
   onOwnerSaved?: (id: number, userId: number | null, username: string | null) => void
+  loadFailReason?: (id: number) => Promise<{ found: boolean; content: string }>
 }) {
   const editable = users != null && onOwnerSaved != null
+  const [failTarget, setFailTarget] = useState<{ id: number; alias: string } | null>(null)
   const cols = editable ? 10 : 9
   return (
     <section className="mb-5 bg-white border border-gray-200 rounded-lg p-4 sm:p-5">
@@ -313,7 +318,13 @@ export function Supplier2AccountTable({
                   <td className="py-1.5 pr-3">{a.account_alias || '—'}</td>
                   <td className="py-1.5 pr-3">{a.provider || '—'}</td>
                   <td className="py-1.5 pr-3 max-w-[240px] break-words">{a.model || '—'}</td>
-                  <td className="py-1.5 pr-3">{a.status || '—'}</td>
+                  <td className="py-1.5 pr-3">
+                    {a.status === 'check_fail' && loadFailReason ? (
+                      <FailBadge label="验证失败" onClick={() => setFailTarget({ id: a.id, alias: a.account_alias || `#${a.id}` })} />
+                    ) : (
+                      a.status || '—'
+                    )}
+                  </td>
                   <td className="py-1.5 pr-3">{a.account_type === 1 ? '速刷号' : a.account_type === 0 ? '普通号' : '—'}</td>
                   <td className="py-1.5 pr-3 font-mono">{a.key_last8 ? `…${a.key_last8}` : '—'}</td>
                   <td className="py-1.5 pr-3">{a.remark || '—'}</td>
@@ -329,6 +340,7 @@ export function Supplier2AccountTable({
           </tbody>
         </table>
       </div>
+      {loadFailReason && <FailReasonModal target={failTarget} load={loadFailReason} onClose={() => setFailTarget(null)} />}
     </section>
   )
 }
@@ -702,6 +714,7 @@ export default function SupplierSecondary({ onLabel }: { onLabel?: (label: strin
             error={accountsErr}
             onRefresh={() => void loadAccounts()}
             users={users}
+            loadFailReason={api.supplier2FailReason}
             onOwnerSaved={(id, userId, name) =>
               setAccounts(prev => prev.map(a => (a.id === id ? { ...a, owner_user_id: userId, owner_username: name } : a)))
             }

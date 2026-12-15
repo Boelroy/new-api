@@ -5363,6 +5363,8 @@ func main() {
 	supplierAPI.GET("/providers", handleSupplierProviders)
 	supplierAPI.GET("/models", handleSupplierModels)
 	supplierAPI.GET("/accounts", handleSupplierAccountList)
+	// Portal 「查看失败原因」 for a 验证失败 account; non-admins only their own.
+	supplierAPI.GET("/accounts/:id/fail-reason", handleSupplierAccountFailReason)
 	supplierAPI.POST("/accounts", handleSupplierAccountCreate)
 	supplierAPI.POST("/metrics", handleSupplierMetrics)
 	// Portal usage log (使用日志查询); suppliers are limited to their own accounts.
@@ -5393,6 +5395,7 @@ func main() {
 	supplier2API.GET("/accounts", handleSupplier2Accounts)
 	supplier2API.POST("/metrics", handleSupplier2Metrics)
 	supplier2API.PUT("/accounts/:id/owner", handleSupplier2OwnerSet)
+	supplier2API.GET("/accounts/:id/fail-reason", handleSupplier2FailReason)
 	supplier2API.GET("/report", supplier2ReportLane.handleSettingsGet)
 	supplier2API.PUT("/report", supplier2ReportLane.handleSettingsSet)
 	supplier2API.POST("/report/push", supplier2ReportLane.handlePush)
