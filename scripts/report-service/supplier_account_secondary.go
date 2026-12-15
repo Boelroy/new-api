@@ -233,6 +233,25 @@ func handleSupplier2Accounts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"configured": true, "accounts": rows})
 }
 
+// handleSupplier2FailReason returns why 账号 2 account :id failed
+// verification, read live through the 账号 2 WEB login. Admin-only.
+func handleSupplier2FailReason(c *gin.Context) {
+	if !requireSupplier2Admin(c) || supplier2NotConfigured(c) {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid account id"})
+		return
+	}
+	found, content, err := portalCheckFailReason(supplier2Web, id)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"found": found, "content": content})
+}
+
 // handleSupplier2OwnerSet assigns account :id to user_id, or clears its owner
 // when user_id is null or 0. Admin-only.
 func handleSupplier2OwnerSet(c *gin.Context) {

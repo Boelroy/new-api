@@ -1226,3 +1226,105 @@ func TestSupplierReportMinUSDSettings(t *testing.T) {
 		assert.InDelta(t, 10, supplier2ReportLane.minUSD(), 1e-9)
 	})
 }
+
+func TestSupplierAccountFailReason(t *testing.T) {
+	previousClient, previousOrigin := supplierHTTPClient, supplierAccountBaseURL
+	previousUser, previousPass := supplierAccountUsername, supplierAccountPassword
+	t.Cleanup(func() {
+		supplierHTTPClient, supplierAccountBaseURL = previousClient, previousOrigin
+		supplierAccountUsername, supplierAccountPassword = previousUser, previousPass
+		supplierWeb.invalidate()
+		supplier2Web.invalidate()
+	})
+	supplierAccountBaseURL = "https://portal.invalid"
+	supplierAccountUsername, supplierAccountPassword = "main-user", "fixture-password"
+
+	const reason = "【平台账号ID 721632】模型 [gemini-3.8-flash] 验证失败: {} | 厂商返回信息: quota"
+	var paths []string
+	portalBody := `{"found":true,"content":"` + reason + `"}`
+	supplierHTTPClient = &http.Client{Transport: supplierPortalTransport(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		w := httptest.NewRecorder()
+		_, _ = w.WriteString(portalBody)
+		return w.Result(), nil
+	})}
+
+	call := func(t *testing.T, role int, handler gin.HandlerFunc, setup func(sqlmock.Sqlmock)) (int, string) {
+		t.Helper()
+		mock := supplier2ConfigMock(t, map[string]string{
+			cfgSupplier2Username: "second-user",
+			cfgSupplier2Password: "fixture-password",
+		})
+		if setup != nil {
+			setup(mock)
+		}
+		supplierWeb.token, supplierWeb.expiry = "web-token", time.Now().Add(time.Hour)
+		supplier2Web.token, supplier2Web.expiry = "web-token-2", time.Now().Add(time.Hour)
+		paths = nil
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("role", role)
+		c.Set("user_id", int64(7))
+		c.Params = gin.Params{{Key: "id", Value: "42"}}
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/supplier-account/accounts/42/fail-reason", nil)
+		handler(c)
+		return w.Code, w.Body.String()
+	}
+
+	t.Run("admin reads any account", func(t *testing.T) {
+		code, body := call(t, minAdminRole, handleSupplierAccountFailReason, nil)
+		require.Equal(t, http.StatusOK, code, body)
+		assert.Equal(t, []string{"/supplier-account/api/supplier/accounts/42/check-fail-reason"}, paths)
+		var resp struct {
+			Found   bool   `json:"found"`
+			Content string `json:"content"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &resp))
+		assert.True(t, resp.Found)
+		assert.Equal(t, reason, resp.Content)
+	})
+
+	t.Run("supplier reads own account", func(t *testing.T) {
+		code, body := call(t, minSupplierRole, handleSupplierAccountFailReason, func(m sqlmock.Sqlmock) {
+			m.ExpectQuery("SELECT uploaded_by FROM rs_supplier_account").WithArgs(int64(42)).
+				WillReturnRows(sqlmock.NewRows([]string{"uploaded_by"}).AddRow(int64(7)))
+		})
+		require.Equal(t, http.StatusOK, code, body)
+		assert.Contains(t, body, "gemini-3.8-flash")
+	})
+
+	t.Run("someone else's account is refused without a portal call", func(t *testing.T) {
+		code, body := call(t, minSupplierRole, handleSupplierAccountFailReason, func(m sqlmock.Sqlmock) {
+			m.ExpectQuery("SELECT uploaded_by FROM rs_supplier_account").WithArgs(int64(42)).
+				WillReturnRows(sqlmock.NewRows([]string{"uploaded_by"}).AddRow(int64(8)))
+		})
+		assert.Equal(t, http.StatusNotFound, code, body)
+		assert.Empty(t, paths)
+		assert.NotContains(t, body, "gemini")
+	})
+
+	t.Run("account not in the local list is refused", func(t *testing.T) {
+		code, _ := call(t, minSupplierRole, handleSupplierAccountFailReason, func(m sqlmock.Sqlmock) {
+			m.ExpectQuery("SELECT uploaded_by FROM rs_supplier_account").WithArgs(int64(42)).
+				WillReturnRows(sqlmock.NewRows([]string{"uploaded_by"}))
+		})
+		assert.Equal(t, http.StatusNotFound, code)
+		assert.Empty(t, paths)
+	})
+
+	t.Run("portal found=false", func(t *testing.T) {
+		portalBody = `{"found":false,"content":""}`
+		t.Cleanup(func() { portalBody = `{"found":true,"content":"` + reason + `"}` })
+		code, body := call(t, minAdminRole, handleSupplierAccountFailReason, nil)
+		require.Equal(t, http.StatusOK, code, body)
+		assert.JSONEq(t, `{"found":false,"content":""}`, body)
+	})
+
+	t.Run("账号 2 uses its own login and is admin-only", func(t *testing.T) {
+		code, body := call(t, minAdminRole, handleSupplier2FailReason, nil)
+		require.Equal(t, http.StatusOK, code, body)
+		assert.Contains(t, body, "gemini-3.8-flash")
+		code, _ = call(t, minSupplierRole, handleSupplier2FailReason, nil)
+		assert.Equal(t, http.StatusForbidden, code)
+	})
+}
