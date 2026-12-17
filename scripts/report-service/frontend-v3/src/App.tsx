@@ -11,12 +11,14 @@ import CCMaxUsers from './pages/CCMaxUsers'
 import CCMaxSettlement from './pages/CCMaxSettlement'
 import GynhUpload from './pages/GynhUpload'
 import GynhUsage from './pages/GynhUsage'
+import MmaslUpload from './pages/MmaslUpload'
+import MmaslUsage from './pages/MmaslUsage'
 import TencentUsers from './pages/TencentUsers'
 import TencentStatement from './pages/TencentStatement'
 import TencentPush from './pages/TencentPush'
 import TencentUsage from './pages/TencentUsage'
 import TencentCosts from './pages/TencentCosts'
-import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_TENCENT_VIEWER } from './api'
+import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_SUPPLIER_MMASL, ROLE_TENCENT_VIEWER } from './api'
 import { getCachedRole, loadRole } from './auth'
 import { APP_BASE } from './basePath'
 import { Toaster, ConfirmHost, PromptHost } from './components/feedback'
@@ -28,7 +30,7 @@ const TENCENT_USAGE_PATH = '/tencent-usage'
 // RoleGate guards a page. While the role is being fetched it renders null so we
 // don't flash protected content; on denial it renders a small no-access screen
 // (v3 currently exposes a single page, so there's no better landing target),
-// except for tencent_viewer, which goes back to its page.
+// except for tencent_viewer and supplier_mmasl, which go back to their page.
 function RoleGate({ allow, children }: { allow: (role: number) => boolean; children: ReactElement }) {
   const [role, setRole] = useState<number | null>(getCachedRole())
   useEffect(() => {
@@ -38,6 +40,7 @@ function RoleGate({ allow, children }: { allow: (role: number) => boolean; child
   if (role === null) return null
   if (allow(role)) return children
   if (role === ROLE_TENCENT_VIEWER) return <Navigate to={TENCENT_USAGE_PATH} replace />
+  if (role === ROLE_SUPPLIER_MMASL) return <Navigate to="/mmasl" replace />
   return <NoAccess />
 }
 
@@ -63,6 +66,9 @@ function DefaultLanding() {
   }
   if (role === ROLE_TENCENT_VIEWER) {
     return <Navigate to={TENCENT_USAGE_PATH} replace />
+  }
+  if (role === ROLE_SUPPLIER_MMASL) {
+    return <Navigate to="/mmasl" replace />
   }
   return <Navigate to="/remote-channels" replace />
 }
@@ -164,6 +170,22 @@ export default function App() {
           element={
             <RoleGate allow={(r) => r >= ROLE_ADMIN || r === ROLE_SUPPLIER_GYNH}>
               <GynhUsage />
+            </RoleGate>
+          }
+        />
+        <Route
+          path="/mmasl"
+          element={
+            <RoleGate allow={(r) => r >= ROLE_ADMIN || r === ROLE_SUPPLIER_MMASL}>
+              <MmaslUpload />
+            </RoleGate>
+          }
+        />
+        <Route
+          path="/mmasl-usage"
+          element={
+            <RoleGate allow={(r) => r >= ROLE_ADMIN || r === ROLE_SUPPLIER_MMASL}>
+              <MmaslUsage />
             </RoleGate>
           }
         />

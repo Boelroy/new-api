@@ -35,6 +35,7 @@ func TestAdminTierAndGynhGates(t *testing.T) {
 		{"admin", minAdminRole, http.StatusOK, http.StatusOK},
 		{"super admin", normalizeRole(minSuperAdminRole), http.StatusOK, http.StatusOK},
 		{"supplier_gynh", normalizeRole(minSupplierGynhRole), http.StatusForbidden, http.StatusOK},
+		{"supplier_mmasl", minSupplierMmaslRole, http.StatusForbidden, http.StatusForbidden},
 		{"supplier_02", minSupplierRole02, http.StatusForbidden, http.StatusForbidden},
 		{"user", normalizeRole(minUserRole), http.StatusForbidden, http.StatusForbidden},
 	}

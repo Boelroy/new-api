@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
 import { Radio, Upload, BarChart3, ScrollText, KeyRound, BadgeCheck, Users, CalendarDays, PackagePlus, UserPlus, FileSpreadsheet, Send, ChartLine, Coins, type LucideIcon } from 'lucide-react'
-import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_TENCENT_VIEWER } from '../api'
+import { ROLE_ADMIN, ROLE_REMOTE_STUDIO_OPERATOR, ROLE_CCMAX_MANAGER, ROLE_SUPER_ADMIN, ROLE_SUPPLIER_02, ROLE_SUPPLIER_CCMAX, ROLE_SUPPLIER_GYNH, ROLE_SUPPLIER_MMASL, ROLE_TENCENT_VIEWER } from '../api'
 import { getCachedRole, loadRole } from '../auth'
 import { cx } from './ui'
 
@@ -115,6 +115,23 @@ export const GROUPS: NavGroup[] = [
         label: '供给台用量',
         icon: BarChart3,
         allow: (r) => r >= ROLE_ADMIN || r === ROLE_SUPPLIER_GYNH,
+      },
+    ],
+  },
+  {
+    title: 'mm-asl',
+    items: [
+      {
+        to: '/mmasl',
+        label: 'mm-asl 上号',
+        icon: PackagePlus,
+        allow: (r) => r >= ROLE_ADMIN || r === ROLE_SUPPLIER_MMASL,
+      },
+      {
+        to: '/mmasl-usage',
+        label: 'mm-asl 用量',
+        icon: BarChart3,
+        allow: (r) => r >= ROLE_ADMIN || r === ROLE_SUPPLIER_MMASL,
       },
     ],
   },

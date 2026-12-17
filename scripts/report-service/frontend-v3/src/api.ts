@@ -571,6 +571,9 @@ export const ROLE_SUPPLIER_GYNH = 11
 // tencent_viewer (腾讯用量查看): reads the 腾讯用量 report (v3 /tencent-usage)
 // and nothing else; the server answers 403 to every other API.
 export const ROLE_TENCENT_VIEWER = 12
+// supplier_mmasl: mm-asl 供应商工作台 key upload + own usage only (v3 /mmasl);
+// the server answers 403 to every API outside /api/mmasl/*.
+export const ROLE_SUPPLIER_MMASL = 13
 // Admin is 50 (the main service uses 10); 11-49 are horizontal roles.
 export const ROLE_ADMIN = 50
 export const ROLE_SUPER_ADMIN = 100
@@ -1060,6 +1063,159 @@ export function apiErrorMessage(e: unknown): string {
     // not JSON — show as-is
   }
   return raw
+}
+
+// ---- mm-asl 供应商工作台 ----
+
+export type MmaslProvider = {
+  value: string
+  label: string
+  // single: one api_key; adc: Google ADC JSON; batch: 智谱, 1-20 api_keys.
+  key_mode: 'single' | 'adc' | 'batch'
+  needs_endpoint: boolean
+  regions?: string[]
+  // The proxy region is picked from /proxy-options instead of free text.
+  proxy_options: boolean
+  proxy_types: string[]
+  default_rpm: number
+}
+
+export type MmaslDailyQuota = { limit: number; used: number; remaining: number }
+
+export type MmaslOptions = {
+  providers: MmaslProvider[]
+  mode: string
+  daily_quota: MmaslDailyQuota | null
+  default_tpm_w: string
+  default_discount: string
+  default_proxy_region: string
+  models?: string[]
+  models_source?: string
+}
+
+export type MmaslSubmission = {
+  id: string
+  created_at?: string | number
+  provider?: string
+  model?: string
+  models?: string
+  api_key_preview?: string
+  status: string
+  platform_id?: string | number
+  resources?: { id: string | number }[]
+  message?: string
+  receipt_pending?: boolean
+  can_retry?: boolean
+  upstream_error?: string
+  details?: Record<string, unknown>
+  remark?: string
+  uploader?: string
+  // Recorded locally but not (yet) listed by the portal: result unknown.
+  local_only?: boolean
+}
+
+export type MmaslSubmissionPayload = {
+  id: string
+  provider: string
+  models: string[]
+  api_key?: string
+  api_keys?: string[]
+  adc_config?: string
+  endpoint?: string
+  region?: string
+  proxy_type?: string
+  proxy_region?: string
+  proxy_url?: string
+  tpm: string
+  rpm: string
+  discount: string
+  remark?: string
+}
+
+export type MmaslResource = { id: string; alias?: string; uploader?: string }
+
+export type MmaslBillRow = {
+  internal_account_id: string | number
+  ds_text?: string
+  model_name?: string
+  cost: number | string
+  uploader?: string
+}
+
+export type MmaslBills = { by_account?: MmaslBillRow[]; list?: MmaslBillRow[]; total?: number }
+
+export type MmaslRealtimeRow = {
+  label?: string
+  key?: string
+  internal_account_id?: string
+  rpm?: number | null
+  tpm?: number | null
+  requests?: number
+  tokens?: number
+  cost_yuan?: number
+  today_cost_yuan?: number
+  uploader?: string
+}
+
+// Suppliers get `totals` summed over their own accounts; admins get the
+// portal's answer as-is (today / range / realtime_rate).
+export type MmaslRealtime = {
+  realtime_supported?: boolean
+  by_account?: MmaslRealtimeRow[]
+  totals?: { range_cost_yuan: number; today_cost_yuan: number; rpm: number; tpm: number; requests: number; tokens: number }
+  today?: { cost_yuan?: number }
+  range?: { cost_yuan?: number; requests?: number; tokens?: number }
+  realtime_rate?: { rpm?: number | null; tpm?: number | null }
+}
+
+export type MmaslRequestRow = {
+  internal_account_id?: string | number
+  platform_account_id?: string | number
+  create_time: string
+  provider_name?: string
+  model_name?: string
+  status_code?: number
+  err_code?: string
+  prompt_tokens?: number
+  completion_tokens?: number
+  // 微元 (1e-6 元).
+  cost: number
+  duration_ms?: number
+}
+
+export type MmaslRequests = { list: MmaslRequestRow[]; next_cursor?: unknown; total?: number; page_size?: number }
+
+export type MmaslSettings = {
+  base_url: string
+  username: string
+  password_set: boolean
+  configured: boolean
+}
+
+// MmaslError is a failed mmasl call: the portal's message plus its code
+// (daily_limit_exceeded, submission_conflict, forward_result_pending) and
+// today's quota when the portal sent them. status 502 means the result is
+// unknown.
+export type MmaslError = { message: string; code?: string; daily_quota?: MmaslDailyQuota; status?: number }
+
+export function mmaslError(e: unknown): MmaslError {
+  const raw = e instanceof Error ? e.message : String(e)
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; code?: string; daily_quota?: MmaslDailyQuota; portal_status?: number }
+    if (parsed.error) return { message: parsed.error, code: parsed.code, daily_quota: parsed.daily_quota, status: parsed.portal_status }
+  } catch {
+    // not JSON — show as-is
+  }
+  return { message: raw }
+}
+
+function mmaslQuery(q: Record<string, string | number | undefined>): string {
+  const qs = new URLSearchParams()
+  Object.entries(q).forEach(([k, v]) => {
+    if (v !== undefined && v !== '') qs.set(k, String(v))
+  })
+  const s = qs.toString()
+  return s ? `?${s}` : ''
 }
 
 export type GynhSettings = {
@@ -2517,6 +2673,53 @@ export const api = {
 
   setGynhSettings: (payload: { base_url?: string; username?: string; password?: string }) =>
     request<GynhSettings>('/api/gynh/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  // ---- mm-asl 供应商工作台 proxy. report-service holds one shared portal
+  // login; submissions and usage are scoped to the uploader server-side
+  // (admins see all).
+
+  mmaslOptions: (provider?: string) => request<MmaslOptions>(`/api/mmasl/options${mmaslQuery({ provider })}`),
+
+  mmaslProxyOptions: (provider: string, proxyType: string) =>
+    request<{ list: { region: string; available: boolean }[] }>(
+      `/api/mmasl/proxy-options${mmaslQuery({ provider, proxy_type: proxyType })}`,
+    ),
+
+  mmaslSubmissions: () =>
+    request<{ mode: string; daily_quota: MmaslDailyQuota | null; list: MmaslSubmission[] }>('/api/mmasl/submissions'),
+
+  // One key, or one 智谱 batch (answers {list}).
+  mmaslSubmit: (payload: MmaslSubmissionPayload) =>
+    request<MmaslSubmission & { list?: MmaslSubmission[] }>('/api/mmasl/submissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  // 同步账号 ID (sync) or 继续提交 (send).
+  mmaslSubmissionAction: (id: string, action: 'sync' | 'send') =>
+    request<MmaslSubmission>(`/api/mmasl/submissions/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
+
+  mmaslResources: () => request<{ resources: MmaslResource[] }>('/api/mmasl/resources'),
+
+  mmaslBills: (q: { start: string; end: string; account_id?: string }) =>
+    request<MmaslBills>(`/api/mmasl/usage/bills${mmaslQuery({ ...q, id_type: q.account_id ? 'internal' : undefined })}`),
+
+  mmaslRealtime: (q: { start: string; end: string }) => request<MmaslRealtime>(`/api/mmasl/usage/realtime${mmaslQuery(q)}`),
+
+  mmaslRequests: (q: { start: string; end: string; page: number; cursor?: string; account_id?: string }) =>
+    request<MmaslRequests>(
+      `/api/mmasl/usage/requests${mmaslQuery({ ...q, id_type: q.account_id ? 'internal' : 'provider' })}`,
+    ),
+
+  getMmaslSettings: () => request<MmaslSettings>('/api/mmasl/settings'),
+
+  setMmaslSettings: (payload: { base_url?: string; username?: string; password?: string }) =>
+    request<MmaslSettings>('/api/mmasl/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

@@ -82,6 +82,7 @@ const (
 	minCCMaxManagerRole         = 9   // ccmax_manager: views the CC Max accounts of assigned supplier_ccmax users
 	minSupplierGynhRole         = 11  // supplier_gynh: 供给台 (GYNH) key upload + own accounts only
 	minTencentViewerRole        = 12  // tencent_viewer: GET /api/tencent/usage only (tencent_usage.go); every other API is 403
+	minSupplierMmaslRole        = 13  // supplier_mmasl: mm-asl 供应商工作台 key upload + own usage only (mmasl.go); every other API is 403
 	minAdminRole                = 50  // admin; the main service's common.RoleAdminUser is 10
 	minSuperAdminRole           = 100 // common.RoleRootUser
 )
@@ -269,6 +270,12 @@ func authMiddleware(c *gin.Context) {
 				c.Abort()
 				return
 			}
+			// supplier_mmasl likewise reaches only /api/mmasl/* and who-am-I.
+			if role == minSupplierMmaslRole && !mmaslSupplierAllowed(c.Request.URL.Path) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+				c.Abort()
+				return
+			}
 			c.Set("role", role)
 			if userID > 0 {
 				c.Set("user_id", userID)
@@ -403,6 +410,21 @@ func requireRoleOrSupplierGynh(min int) gin.HandlerFunc {
 		roleAny, _ := c.Get("role")
 		role, _ := roleAny.(int)
 		if role >= min || role == minSupplierGynhRole {
+			c.Next()
+			return
+		}
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		c.Abort()
+	}
+}
+
+// requireRoleOrSupplierMmasl grants access to callers at min tier OR the
+// supplier_mmasl role. The mmasl handlers scope rows to the uploader.
+func requireRoleOrSupplierMmasl(min int) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		roleAny, _ := c.Get("role")
+		role, _ := roleAny.(int)
+		if role >= min || role == minSupplierMmaslRole {
 			c.Next()
 			return
 		}
@@ -2200,7 +2222,7 @@ func handleLogout(c *gin.Context) {
 func isValidRoleTier(role int) bool {
 	switch role {
 	case minUserRole, minStudioOperatorRole, minRemoteStudioOperatorRole,
-		minSupplierRole, minSupplierRole02, minSupplierCCMaxRole, minCCMaxManagerRole, minSupplierGynhRole, minTencentViewerRole, minTesterRole, minProjectAdminRole, minAdminRole, minSuperAdminRole:
+		minSupplierRole, minSupplierRole02, minSupplierCCMaxRole, minCCMaxManagerRole, minSupplierGynhRole, minTencentViewerRole, minSupplierMmaslRole, minTesterRole, minProjectAdminRole, minAdminRole, minSuperAdminRole:
 		return true
 	}
 	return false
@@ -5432,6 +5454,23 @@ func main() {
 	gynhAPI.POST("/tier-probe", handleGynhTierProbe)
 	gynhAPI.GET("/settings", requireRole(minAdminRole), handleGynhSettingsGet)
 	gynhAPI.PUT("/settings", requireRole(minAdminRole), handleGynhSettingsSet)
+
+	// mm-asl 供应商工作台 proxy — key submit, own submissions and usage. Gated
+	// to supplier_mmasl and admins; report-service holds ONE shared portal
+	// login server-side (see mmasl.go) and scopes rows to the uploader.
+	mmaslAPI := api.Group("/mmasl", requireRoleOrSupplierMmasl(minAdminRole))
+	mmaslAPI.GET("/options", handleMmaslOptions)
+	mmaslAPI.GET("/proxy-options", handleMmaslProxyOptions)
+	mmaslAPI.GET("/submissions", handleMmaslSubmissionList)
+	mmaslAPI.POST("/submissions", handleMmaslSubmissionCreate)
+	mmaslAPI.POST("/submissions/:id/sync", handleMmaslSubmissionAction("sync"))
+	mmaslAPI.POST("/submissions/:id/send", handleMmaslSubmissionAction("send"))
+	mmaslAPI.GET("/resources", handleMmaslResources)
+	mmaslAPI.GET("/usage/bills", handleMmaslBills)
+	mmaslAPI.GET("/usage/realtime", handleMmaslRealtime)
+	mmaslAPI.GET("/usage/requests", handleMmaslRequests)
+	mmaslAPI.GET("/settings", requireRole(minAdminRole), handleMmaslSettingsGet)
+	mmaslAPI.PUT("/settings", requireRole(minAdminRole), handleMmaslSettingsSet)
 
 	// CC Max (Claude subscription) onboarding — suppliers authorize their own
 	// Claude accounts through their own socks5 and upload them to the portal's

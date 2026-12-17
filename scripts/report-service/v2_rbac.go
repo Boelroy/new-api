@@ -43,6 +43,7 @@ const (
 	RoleCCMaxManager         = "ccmax_manager"
 	RoleSupplierGynh         = "supplier_gynh"
 	RoleTencentViewer        = "tencent_viewer"
+	RoleSupplierMmasl        = "supplier_mmasl"
 	RoleTester               = "tester"
 	RoleUser                 = "user"
 )
@@ -61,6 +62,7 @@ const (
 	LevelSupplier01           = 21
 	LevelStudioOperator       = 20
 	LevelTester               = 15
+	LevelSupplierMmasl        = 13
 	LevelSupplierGynh         = 12
 	LevelTencentViewer        = 11
 	LevelUser                 = 10
@@ -120,6 +122,8 @@ const (
 
 	ActionGynhManage = "gynh.manage"
 
+	ActionMmaslManage = "mmasl.manage"
+
 	ActionSystemConfig = "system.config"
 )
 
@@ -159,6 +163,7 @@ var actionCatalog = []struct {
 	{"keyhub", ActionKeyhubManage, "Upload keys + view usage on KHub (pd-maas)"},
 	{"ccmax", ActionCCMaxManage, "CC Max (Claude OAuth) onboarding + own usage"},
 	{"gynh", ActionGynhManage, "Upload keys to 供给台 (GYNH) + view own accounts"},
+	{"mmasl", ActionMmaslManage, "Upload keys to mm-asl 供应商工作台 + view own usage"},
 	{"system", ActionSystemConfig, "System configuration"},
 }
 
@@ -234,6 +239,8 @@ var actionAllowedScopes = map[string]map[string]bool{
 	ActionCCMaxManage: {ScopeOwnStudio: true, ScopeGlobal: true},
 	// 供给台 (GYNH): own uploads for suppliers, everything for admin.
 	ActionGynhManage: {ScopeOwnStudio: true, ScopeGlobal: true},
+	// mm-asl 供应商工作台: own submissions for suppliers, everything for admin.
+	ActionMmaslManage: {ScopeOwnStudio: true, ScopeGlobal: true},
 }
 
 // IsAllowedActionScope returns whether (action, scope) is a sensible pair.
@@ -721,6 +728,8 @@ func legacyLevelForRole(v1Role int) int {
 		return LevelSupplierGynh
 	case minTencentViewerRole:
 		return LevelTencentViewer
+	case minSupplierMmaslRole:
+		return LevelSupplierMmasl
 	case minStudioOperatorRole:
 		return LevelStudioOperator
 	case minTesterRole:
