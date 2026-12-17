@@ -16,9 +16,9 @@ package main
 // accounts (resources) of the caller's own submissions.
 //
 // Mirrors gynh.go (config in report_config, mutex-guarded session cache,
-// re-login once on 401). The login comes from MMASL_* env, overridable from
-// report_config through the admin settings endpoint; it never reaches the
-// browser or the logs.
+// re-login once on 401). The login lives only in report_config, written by
+// the admin settings endpoint (no env); it never reaches the browser or the
+// logs.
 
 import (
 	"bytes"
@@ -52,12 +52,11 @@ const (
 	cfgMmaslPassword = "mmasl_password"
 )
 
-// Bootstrap login from MMASL_BASE_URL / MMASL_USERNAME / MMASL_PASSWORD;
-// report_config values win when set.
-var (
-	mmaslEnvBaseURL  string
-	mmaslEnvUsername string
-	mmaslEnvPassword string
+// Built-in portal address and supplier account, used until an admin saves
+// others. The password has no default: it is only ever set through settings.
+const (
+	mmaslDefaultBaseURL  = "https://8.217.231.37:23201"
+	mmaslDefaultUsername = "mm-asl"
 )
 
 func mmaslSetting(key, fallback string) string {
@@ -68,15 +67,15 @@ func mmaslSetting(key, fallback string) string {
 }
 
 func effectiveMmaslBaseURL() string {
-	return strings.TrimRight(strings.TrimSpace(mmaslSetting(cfgMmaslBaseURL, mmaslEnvBaseURL)), "/")
+	return strings.TrimRight(strings.TrimSpace(mmaslSetting(cfgMmaslBaseURL, mmaslDefaultBaseURL)), "/")
 }
 
 func effectiveMmaslUsername() string {
-	return strings.TrimSpace(mmaslSetting(cfgMmaslUsername, mmaslEnvUsername))
+	return strings.TrimSpace(mmaslSetting(cfgMmaslUsername, mmaslDefaultUsername))
 }
 
 func effectiveMmaslPassword() string {
-	return mmaslSetting(cfgMmaslPassword, mmaslEnvPassword)
+	return supplierConfigGet(cfgMmaslPassword)
 }
 
 func mmaslConfigured() bool {

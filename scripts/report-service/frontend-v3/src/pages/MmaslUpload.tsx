@@ -670,7 +670,7 @@ function SubmissionsCard(props: { submissions: MmaslSubmission[]; loading: boole
 }
 
 // SettingsCard — admin-only shared portal login, stored in report_config
-// through /api/mmasl/settings (it overrides the MMASL_* env) and used from
+// through /api/mmasl/settings (no env) and used from
 // the next portal call on. Blank password leaves the stored one unchanged.
 function SettingsCard(props: { onSaved: () => void }) {
   const [settings, setSettings] = useState<MmaslSettings | null>(null)

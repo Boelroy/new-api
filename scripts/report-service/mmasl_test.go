@@ -217,11 +217,12 @@ func TestMmaslProxyScoping(t *testing.T) {
 	}))
 	defer portal.Close()
 
-	prevURL, prevUser, prevPass := mmaslEnvBaseURL, mmaslEnvUsername, mmaslEnvPassword
-	mmaslEnvBaseURL, mmaslEnvUsername, mmaslEnvPassword = portal.URL, "mm-asl", "test-pass"
+	for key, value := range map[string]string{cfgMmaslBaseURL: portal.URL, cfgMmaslUsername: "mm-asl", cfgMmaslPassword: "test-pass"} {
+		require.NoError(t, supplierConfigSet(key, value))
+	}
 	forceMmaslRelogin()
 	t.Cleanup(func() {
-		mmaslEnvBaseURL, mmaslEnvUsername, mmaslEnvPassword = prevURL, prevUser, prevPass
+		_, _ = db.Exec(`DELETE FROM report_config WHERE key IN ($1, $2, $3)`, cfgMmaslBaseURL, cfgMmaslUsername, cfgMmaslPassword)
 		forceMmaslRelogin()
 	})
 
