@@ -693,6 +693,7 @@ func TestLegacyV1RoleForLevel(t *testing.T) {
 		LevelCCMaxManager:         minCCMaxManagerRole,
 		LevelSupplierGynh:         minSupplierGynhRole,
 		LevelTencentViewer:        minTencentViewerRole,
+		LevelSupplierMmasl:        minSupplierMmaslRole,
 		LevelStudioOperator:       minStudioOperatorRole,
 		LevelRemoteStudioOperator: minRemoteStudioOperatorRole,
 		LevelProjectAdmin:         minProjectAdminRole,

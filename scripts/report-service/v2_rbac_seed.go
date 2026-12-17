@@ -175,6 +175,19 @@ var builtinRoleSeeds = []builtinRoleSeed{
 		Level:       LevelTencentViewer,
 	},
 	{
+		// Supplier mm-asl: submits keys to the mm-asl 供应商工作台 portal
+		// through the shared server-side login and sees only its own
+		// submissions and usage. The mmasl routes gate on the V1 numeric
+		// tier (minSupplierMmaslRole); this V2 grant keeps the catalog
+		// coherent.
+		Name:        RoleSupplierMmasl,
+		DisplayName: "Supplier mm-asl",
+		Level:       LevelSupplierMmasl,
+		Permissions: []Permission{
+			{ActionMmaslManage, ScopeOwnStudio},
+		},
+	},
+	{
 		Name:        RoleTester,
 		DisplayName: "Tester",
 		Level:       LevelTester,
@@ -336,6 +349,8 @@ func builtinRoleNameForLegacy(v1Role int) string {
 		return RoleSupplierGynh
 	case minTencentViewerRole:
 		return RoleTencentViewer
+	case minSupplierMmaslRole:
+		return RoleSupplierMmasl
 	case minStudioOperatorRole:
 		return RoleStudioOperator
 	case minTesterRole:

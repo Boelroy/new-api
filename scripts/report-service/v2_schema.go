@@ -277,6 +277,28 @@ var v2SchemaStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_gynh_account_uploaded_by ON rs_gynh_account(uploaded_by)`,
 
+	// -- mm-asl 供应商工作台 --------------------------------------------------
+	// One row per submission a report-service user made through the shared
+	// mm-asl portal login (mmasl.go). The portal only knows its own supplier
+	// account, so uploaded_by is what scopes submissions and usage per user.
+	// portal_submission_id is the client-generated submission id; it is
+	// claimed before the submit so a retry stays with its uploader.
+	// platform_id / status / message mirror the portal's latest answer.
+	`CREATE TABLE IF NOT EXISTS rs_mmasl_submission (
+		id                   BIGSERIAL PRIMARY KEY,
+		uploaded_by          BIGINT NOT NULL,
+		portal_submission_id TEXT   NOT NULL,
+		provider             TEXT   NOT NULL DEFAULT '',
+		models               TEXT   NOT NULL DEFAULT '',
+		key_hint             TEXT   NOT NULL DEFAULT '',
+		status               TEXT   NOT NULL DEFAULT '',
+		platform_id          TEXT   NOT NULL DEFAULT '',
+		message              TEXT   NOT NULL DEFAULT '',
+		created_at           BIGINT NOT NULL
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_mmasl_submission_portal_id ON rs_mmasl_submission(portal_submission_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_mmasl_submission_uploaded_by ON rs_mmasl_submission(uploaded_by)`,
+
 	// -- Model auto-cleanup ------------------------------------------------
 	// Append-only audit of the log-driven model auto-cleanup loop
 	// (model_cleanup.go): one row every time it strips a model from a
