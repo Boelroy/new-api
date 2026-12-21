@@ -4061,7 +4061,7 @@ func pendingMarkActive(id, chID, priority int64) {
 func pendingRecordRateLimited(id int64, reason string) {
 	if _, err := db.Exec(
 		`UPDATE remote_pending_key SET failed_reason = $1, updated_at = $2 WHERE id = $3`,
-		reason, time.Now().Unix(), id,
+		strings.ToValidUTF8(reason, ""), time.Now().Unix(), id,
 	); err != nil {
 		log.Printf("[pending-scheduler] record rate limit %d: %v", id, err)
 	}
@@ -4069,6 +4069,9 @@ func pendingRecordRateLimited(id int64, reason string) {
 
 func pendingRecordFailure(id int64, reason string) {
 	now := time.Now().Unix()
+	// Remote error snippets are cut by bytes and can end mid-rune; Postgres
+	// rejects that, which would leave the row retrying with attempts=0.
+	reason = strings.ToValidUTF8(reason, "")
 	// Bump attempts; flip to 'failed' once we've hit the retry cap.
 	if _, err := db.Exec(
 		`UPDATE remote_pending_key
