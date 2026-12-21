@@ -996,6 +996,9 @@ export type SupplierSettings = {
   quota_webhook_last4: string
   // RMB->USD divisor used to display cost and evaluate quotas.
   fx_rate: number
+  // Outbound proxy for every 号池 portal request (账号 1 / 账号 2 / CC Max);
+  // password redacted, '' = direct.
+  portal_proxy?: string
   // How often the quota alert loop checks usage (seconds).
   quota_tick_sec: number
   // Default settlement discount (percentage) applied to 普通号 uploads.
@@ -2796,6 +2799,7 @@ export const api = {
     visible_providers?: string[]
     provider_defaults?: Record<string, SupplierProviderDefault>
     quota_webhook?: string
+    portal_proxy?: string
     fx_rate?: number
     quota_tick_sec?: number
     default_discount?: string

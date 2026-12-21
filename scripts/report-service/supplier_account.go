@@ -84,7 +84,10 @@ const (
 	cfgSupplierDefaultTPM       = "supplier_default_tpm"
 	cfgSupplierDefaultRPM       = "supplier_default_rpm"
 	cfgSupplierAnnouncePushed   = "supplier_announce_pushed_max"
-	cfgDefaultFxRate            = "default_fx_rate"
+	// Outbound proxy for every 号池 portal request (账号 1, 账号 2 and CC Max
+	// share the portal). Empty ⇒ connect directly.
+	cfgSupplierPortalProxy = "supplier_portal_proxy"
+	cfgDefaultFxRate       = "default_fx_rate"
 )
 
 // supplierDefaultFxRate is the RMB->USD divisor used when no rate is
@@ -266,6 +269,42 @@ var supplierHTTPClient = &http.Client{
 	},
 }
 
+// supplierPortalProxyClients caches one client per configured portal proxy
+// so keep-alive pools survive across calls.
+var (
+	supplierPortalProxyMu      sync.Mutex
+	supplierPortalProxyClients = map[string]*http.Client{}
+)
+
+// supplierPortalClient returns the client for the 号池 portal: the direct
+// supplierHTTPClient, or one routed through supplier_portal_proxy when set.
+// The proxy is read on every call so an edit reaches every node at once.
+func supplierPortalClient() *http.Client {
+	proxyURL := strings.TrimSpace(supplierConfigGet(cfgSupplierPortalProxy))
+	if proxyURL == "" {
+		return supplierHTTPClient
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		log.Printf("[supplier] invalid portal proxy, using direct: %v", err)
+		return supplierHTTPClient
+	}
+	supplierPortalProxyMu.Lock()
+	defer supplierPortalProxyMu.Unlock()
+	if cl, ok := supplierPortalProxyClients[proxyURL]; ok {
+		return cl
+	}
+	cl := &http.Client{
+		Timeout: supplierHTTPClient.Timeout,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(u),
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	supplierPortalProxyClients[proxyURL] = cl
+	return cl
+}
+
 // supplierProxy issues a request to the portal, optionally with a Bearer
 // token, and returns the raw status code + body. jsonBody may be nil for GETs.
 func supplierProxy(method, path, token string, jsonBody []byte) (int, []byte, error) {
@@ -284,7 +323,7 @@ func supplierProxy(method, path, token string, jsonBody []byte) (int, []byte, er
 	if jsonBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := supplierHTTPClient.Do(req)
+	resp, err := supplierPortalClient().Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1711,7 +1750,13 @@ func handleSupplierSettingsGet(c *gin.Context) {
 	if len(mgmtKey) > 8 {
 		mgmtLast4 = mgmtKey[len(mgmtKey)-4:]
 	}
+	// Credentials in the proxy URL are never returned.
+	portalProxy := strings.TrimSpace(supplierConfigGet(cfgSupplierPortalProxy))
+	if u, err := url.Parse(portalProxy); err == nil && portalProxy != "" {
+		portalProxy = u.Redacted()
+	}
 	c.JSON(http.StatusOK, gin.H{
+		"portal_proxy":              portalProxy,
 		"openrouter_mgmt_key_set":   mgmtKey != "",
 		"openrouter_mgmt_key_last4": mgmtLast4,
 		"openrouter_key_limit":      strings.TrimSpace(supplierConfigGet(cfgOpenRouterKeyLimit)),
@@ -1759,10 +1804,23 @@ func handleSupplierSettingsSet(c *gin.Context) {
 		// the optional USD limit put on each new OR key ("" = no limit).
 		OpenRouterMgmtKey  *string `json:"openrouter_mgmt_key"`
 		OpenRouterKeyLimit *string `json:"openrouter_key_limit"`
+		// Outbound proxy for the 号池 portal ("" clears = direct).
+		PortalProxy *string `json:"portal_proxy"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
 		return
+	}
+	if body.PortalProxy != nil {
+		proxy, err := normalizeProxy(*body.PortalProxy)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if err := supplierConfigSet(cfgSupplierPortalProxy, proxy); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save portal proxy"})
+			return
+		}
 	}
 	if body.OpenAPIToken != nil {
 		if err := supplierConfigSet(cfgSupplierOpenAPIToken, strings.TrimSpace(*body.OpenAPIToken)); err != nil {

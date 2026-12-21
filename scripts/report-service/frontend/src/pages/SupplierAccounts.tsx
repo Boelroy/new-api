@@ -244,6 +244,8 @@ export default function SupplierAccounts() {
   const [savingVis, setSavingVis] = useState(false)
   const [webhookInput, setWebhookInput] = useState('')
   const [savingWebhook, setSavingWebhook] = useState(false)
+  const [proxyInput, setProxyInput] = useState('')
+  const [savingProxy, setSavingProxy] = useState(false)
   // OpenRouter management key (CF OpenRouter uploads) + optional per-key limit.
   const [orKeyInput, setOrKeyInput] = useState('')
   const [orLimitInput, setOrLimitInput] = useState('')
@@ -743,6 +745,22 @@ export default function SupplierAccounts() {
     }
   }
 
+  async function handleSavePortalProxy() {
+    setSettingsMsg(null)
+    setSettingsErr(null)
+    setSavingProxy(true)
+    try {
+      const s = await api.setSupplierSettings({ portal_proxy: proxyInput.trim() })
+      setSettings(s)
+      setProxyInput('')
+      setSettingsMsg(s.portal_proxy ? `号池门户代理已保存（${s.portal_proxy}）` : '号池门户代理已清除，改为直连')
+    } catch (e: any) {
+      setSettingsErr(e?.message || String(e))
+    } finally {
+      setSavingProxy(false)
+    }
+  }
+
   async function handleSaveOpenRouter() {
     setSettingsMsg(null)
     setSettingsErr(null)
@@ -1084,6 +1102,32 @@ export default function SupplierAccounts() {
                 </button>
               </div>
               <p className="text-[11px] text-gray-400 mt-1">账号累计消耗达到额度时推送到此（独立于群余额报警）。保存后立即生效。</p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-gray-600">号池门户代理</label>
+                <span className="text-[11px] text-gray-400 font-mono truncate ml-2">
+                  {settings?.portal_proxy || '未配置（直连）'}
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={proxyInput}
+                  onChange={e => setProxyInput(e.target.value)}
+                  placeholder={settings?.portal_proxy ? '输入新代理覆盖，留空并保存则改为直连' : 'http://user:pass@host:port 或 socks5://…'}
+                  className="flex-1 border border-gray-300 rounded-md px-2.5 py-2 text-sm font-mono"
+                />
+                <button
+                  onClick={handleSavePortalProxy}
+                  disabled={savingProxy}
+                  className="bg-brand hover:bg-brand-700 disabled:opacity-60 text-white text-xs rounded-md px-3 py-2 whitespace-nowrap"
+                >
+                  {savingProxy ? '保存中…' : '保存'}
+                </button>
+              </div>
+              <p className="text-[11px] text-gray-400 mt-1">账号 1、账号 2、CC Max 访问号池门户的请求都走这个代理。保存后立即生效。</p>
             </div>
 
             <div>

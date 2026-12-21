@@ -1328,3 +1328,25 @@ func TestSupplierAccountFailReason(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, code)
 	})
 }
+
+// Every 号池 portal request (账号 1, 账号 2, CC Max) goes through
+// supplier_portal_proxy when it is set.
+func TestSupplierProxyUsesPortalProxy(t *testing.T) {
+	previousOrigin := supplierAccountBaseURL
+	t.Cleanup(func() { supplierAccountBaseURL = previousOrigin })
+	supplierAccountBaseURL = "http://portal.invalid"
+
+	var proxied []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = append(proxied, r.URL.Host+r.URL.Path)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(proxy.Close)
+	supplier2ConfigMock(t, map[string]string{cfgSupplierPortalProxy: proxy.URL})
+
+	status, body, err := supplierProxy(http.MethodGet, "/supplier-account/api/providers", "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status)
+	assert.JSONEq(t, `{"ok":true}`, string(body))
+	assert.Equal(t, []string{"portal.invalid/supplier-account/api/providers"}, proxied)
+}
