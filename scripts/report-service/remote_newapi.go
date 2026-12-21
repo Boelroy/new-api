@@ -1350,11 +1350,7 @@ func remoteDoRaw(ctx context.Context, method, host, path, token string, userID i
 		return nil, fmt.Errorf("read body: %v", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := strings.TrimSpace(string(raw))
-		if len(snippet) > 200 {
-			snippet = snippet[:200] + "…"
-		}
-		return nil, &remoteStatusError{Status: resp.StatusCode, Snippet: snippet}
+		return nil, &remoteStatusError{Status: resp.StatusCode, Snippet: snippet(raw)}
 	}
 	return raw, nil
 }
@@ -6894,6 +6890,7 @@ func recordErrorSyncFailure(profileID int64, reason string) {
 	if len(reason) > 500 {
 		reason = reason[:500]
 	}
+	reason = strings.ToValidUTF8(reason, "")
 	_, err := db.Exec(
 		`INSERT INTO remote_error_sync_state (profile_id, last_synced_at, last_run_at, last_error, total_ingested)
 		 VALUES ($1, 0, $2, $3, 0)

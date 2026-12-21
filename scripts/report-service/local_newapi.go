@@ -283,7 +283,9 @@ func testLocalChannelModel(ctx context.Context, id int64, model string, timeout 
 func snippet(raw []byte) string {
 	s := strings.TrimSpace(string(raw))
 	if len(s) > 200 {
-		return s[:200] + "…"
+		// Cut by bytes, then drop a rune split by the cut: Postgres rejects
+		// invalid UTF-8 when the snippet ends up in a failure column.
+		return strings.ToValidUTF8(s[:200], "") + "…"
 	}
 	return s
 }
