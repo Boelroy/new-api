@@ -2669,6 +2669,29 @@ func studioAccepting(profileID int64, studio string) (bool, error) {
 	return acc, nil
 }
 
+// studioExplicitlyAccepting is the strict variant used by V2 direct uploads
+// from non-admin callers: only an existing (profile, studio) row with
+// accepting_keys=true allows delivery. Missing row = false.
+func studioExplicitlyAccepting(profileID int64, studio string) (bool, error) {
+	studio = strings.TrimSpace(studio)
+	if studio == "" {
+		return false, nil
+	}
+	var acc bool
+	err := db.QueryRow(
+		`SELECT accepting_keys FROM remote_studio_policy
+		  WHERE profile_id=$1 AND studio=$2`,
+		profileID, studio,
+	).Scan(&acc)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return acc, nil
+}
+
 func handlePendingKeyDelete(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {

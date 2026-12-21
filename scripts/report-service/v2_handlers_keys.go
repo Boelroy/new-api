@@ -14,10 +14,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
@@ -25,8 +28,8 @@ import (
 
 // Key type enum.
 const (
-	KeyTypeRegular    = "regular"
-	KeyTypeTrial5USD  = "trial_5usd"
+	KeyTypeRegular   = "regular"
+	KeyTypeTrial5USD = "trial_5usd"
 )
 
 // Pool status enum.
@@ -40,7 +43,7 @@ const (
 
 // Target mode for upload.
 const (
-	TargetModePoolOnly    = "pool_only"
+	TargetModePoolOnly     = "pool_only"
 	TargetModeDirectNewapi = "direct_newapi"
 )
 
@@ -157,6 +160,10 @@ func v2HandleKeyPoolUpload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "too many keys (max 500)"})
 		return
 	}
+	if err := normalizeKeyPoolUpload(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	// Studio locked for non-any_studio callers (studio_operator).
 	studio := strings.TrimSpace(ctx.Studio)
 	if ctx.has(ActionKeysPoolUpload, ScopeAnyStudio) {
@@ -169,15 +176,41 @@ func v2HandleKeyPoolUpload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no studio bound to caller; ask an admin to set one"})
 		return
 	}
-	// For direct_newapi mode, check studio ↔ profile accept policy.
+	// For direct_newapi mode, the profile must exist and the studio must be
+	// allowed to deliver to it. Admins keep the V1 policy (missing row =
+	// accepting); everyone else needs an explicit accepting row and must be
+	// able to see the profile.
 	if body.TargetMode == TargetModeDirectNewapi {
-		ok, err := studioAccepting(*body.TargetProfileID, studio)
+		profileID := *body.TargetProfileID
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM remote_newapi_profile WHERE id=$1)`, profileID).Scan(&exists); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": sanitizeErr(err)})
+			return
+		}
+		if !exists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "target profile not found"})
+			return
+		}
+		accept := studioAccepting
+		if !ctx.has(ActionKeysPoolUpload, ScopeAnyStudio) {
+			accept = studioExplicitlyAccepting
+		}
+		ok, err := accept(profileID, studio)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": sanitizeErr(err)})
 			return
 		}
 		if !ok {
 			c.JSON(http.StatusForbidden, gin.H{"error": "studio is not accepting keys on this profile"})
+			return
+		}
+		visible, err := profileVisibleToUser(c, profileID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": sanitizeErr(err)})
+			return
+		}
+		if !visible {
+			c.JSON(http.StatusForbidden, gin.H{"error": "profile not visible to caller"})
 			return
 		}
 	}
@@ -191,8 +224,8 @@ func v2HandleKeyPoolUpload(c *gin.Context) {
 	results := make([]uploadResult, 0, len(body.Keys))
 	for i, item := range body.Keys {
 		raw := strings.TrimSpace(item.Key)
-		if raw == "" {
-			results = append(results, uploadResult{Row: i, Status: "error", Error: "empty key"})
+		if msg := keyPoolKeyProblem(raw); msg != "" {
+			results = append(results, uploadResult{Row: i, Last8: last8(raw), Status: "error", Error: msg})
 			continue
 		}
 		h := hashKey(raw)
@@ -254,7 +287,7 @@ func v2HandleKeyPoolUpload(c *gin.Context) {
 		// For direct_newapi: also enqueue into remote_pending_key so the
 		// existing scheduler picks it up. pool_size=0 = immediate.
 		if body.TargetMode == TargetModeDirectNewapi {
-			if err := enqueueRemotePendingFromPool(tx, poolID, *body.TargetProfileID, enc, h, studio, body.Models, body.Group, body.NamePrefix, quota); err != nil {
+			if err := enqueueRemotePendingFromPool(tx, poolID, *body.TargetProfileID, ctx.UserID, enc, h, studio, body.Models, body.Group, body.NamePrefix, quota); err != nil {
 				tx.Rollback()
 				results = append(results, uploadResult{Row: i, Last8: last8(raw), Status: "error", Error: sanitizeUpstreamMessage(err.Error())})
 				continue
@@ -270,11 +303,101 @@ func v2HandleKeyPoolUpload(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"results": results})
 }
 
+// Field limits for V2 pool uploads. Values outside them are rejected for the
+// whole batch rather than truncated, so a client never gets a channel that
+// differs from what it sent.
+const (
+	keyPoolMaxQuotaUSD      = 10000
+	keyPoolMaxNamePrefixLen = 64
+	keyPoolMaxGroupLen      = 128
+	keyPoolMaxGroupPartLen  = 64
+	keyPoolMaxModelsLen     = 4096
+	keyPoolMaxModels        = 200
+	keyPoolMaxModelLen      = 128
+	keyPoolMinKeyLen        = 8
+	keyPoolMaxKeyLen        = 4096
+)
+
+var (
+	keyPoolNamePattern  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	keyPoolModelPattern = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+)
+
+// normalizeKeyPoolUpload enforces the V2 upload rules for the batch-level
+// fields and per-key quotas, trimming name_prefix / group / models in place.
+// Any violation rejects the whole batch; the error names the field.
+func normalizeKeyPoolUpload(body *uploadKeysBody) error {
+	for i, item := range body.Keys {
+		if item.QuotaUSD == nil {
+			continue
+		}
+		q := *item.QuotaUSD
+		if math.IsNaN(q) || math.IsInf(q, 0) || q <= 0 || q > keyPoolMaxQuotaUSD {
+			return fmt.Errorf("invalid quota_usd on row %d: must be > 0 and <= %d", i, keyPoolMaxQuotaUSD)
+		}
+	}
+
+	body.NamePrefix = strings.TrimSpace(body.NamePrefix)
+	if body.NamePrefix != "" && (len(body.NamePrefix) > keyPoolMaxNamePrefixLen || !keyPoolNamePattern.MatchString(body.NamePrefix)) {
+		return fmt.Errorf("invalid name_prefix: at most %d characters of [A-Za-z0-9._-]", keyPoolMaxNamePrefixLen)
+	}
+
+	body.Group = strings.TrimSpace(body.Group)
+	if body.Group != "" {
+		if len(body.Group) > keyPoolMaxGroupLen {
+			return fmt.Errorf("invalid group: at most %d characters", keyPoolMaxGroupLen)
+		}
+		for part := range strings.SplitSeq(body.Group, ",") {
+			if len(part) > keyPoolMaxGroupPartLen || !keyPoolNamePattern.MatchString(part) {
+				return fmt.Errorf("invalid group: comma-separated names of 1-%d characters of [A-Za-z0-9._-]", keyPoolMaxGroupPartLen)
+			}
+		}
+	}
+
+	models := strings.TrimSpace(body.Models)
+	if len(models) > keyPoolMaxModelsLen {
+		return fmt.Errorf("invalid models: at most %d characters", keyPoolMaxModelsLen)
+	}
+	if models != "" {
+		parts := strings.Split(models, ",")
+		if len(parts) > keyPoolMaxModels {
+			return fmt.Errorf("invalid models: at most %d models", keyPoolMaxModels)
+		}
+		for i, part := range parts {
+			part = strings.TrimSpace(part)
+			if len(part) > keyPoolMaxModelLen || !keyPoolModelPattern.MatchString(part) ||
+				strings.Contains(part, "//") || strings.Contains(part, "..") {
+				return fmt.Errorf("invalid models: comma-separated names of 1-%d characters of [A-Za-z0-9._:/@+-], without // or ..", keyPoolMaxModelLen)
+			}
+			parts[i] = part
+		}
+		models = strings.Join(parts, ",")
+	}
+	body.Models = models
+	return nil
+}
+
+// keyPoolKeyProblem returns why a trimmed key cannot be uploaded, or "" when
+// it is acceptable. Bad keys fail their own row only.
+func keyPoolKeyProblem(raw string) string {
+	if raw == "" {
+		return "empty key"
+	}
+	if len(raw) < keyPoolMinKeyLen || len(raw) > keyPoolMaxKeyLen {
+		return fmt.Sprintf("key length must be %d-%d", keyPoolMinKeyLen, keyPoolMaxKeyLen)
+	}
+	if strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "key contains whitespace or control characters"
+	}
+	return ""
+}
+
 // enqueueRemotePendingFromPool writes a corresponding row into
 // remote_pending_key so the existing scheduler in remote_newapi.go picks
 // the key up. Runs inside the caller's transaction so both tables land
-// atomically. pool_size=0 = immediate upload.
-func enqueueRemotePendingFromPool(tx *sql.Tx, poolID int64, profileID int64, keyEnc, keyHash, studio, models, group, prefix string, quota *float64) error {
+// atomically. pool_size=0 = immediate upload. uploadedBy is the caller's
+// rs_auth_user.id so the pending row can be traced without rs_key_pool.
+func enqueueRemotePendingFromPool(tx *sql.Tx, poolID int64, profileID int64, uploadedBy int64, keyEnc, keyHash, studio, models, group, prefix string, quota *float64) error {
 	now := time.Now().Unix()
 	var qArg any
 	if quota != nil {
@@ -282,13 +405,13 @@ func enqueueRemotePendingFromPool(tx *sql.Tx, poolID int64, profileID int64, key
 	} else {
 		qArg = nil
 	}
-	// Use $10 twice for created_at/updated_at (same as V1 style).
+	// Use $9 twice for created_at/updated_at (same as V1 style).
 	_, err := tx.Exec(
 		`INSERT INTO remote_pending_key
-		   (profile_id, key_hash, key_encrypted, quota_usd, name_prefix, group_name, tag, models, priority, pool_size, status, attempts, created_at, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,0,'pending',0,$9,$9)
+		   (profile_id, key_hash, key_encrypted, quota_usd, name_prefix, group_name, tag, models, priority, pool_size, status, attempts, created_at, updated_at, uploaded_by)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,0,'pending',0,$9,$9,$10)
 		 ON CONFLICT (profile_id, key_hash) DO NOTHING`,
-		profileID, keyHash, keyEnc, qArg, prefix, group, studio, models, now,
+		profileID, keyHash, keyEnc, qArg, prefix, group, studio, models, now, uploadedBy,
 	)
 	_ = poolID
 	return err
@@ -468,12 +591,13 @@ func v2HandleKeyPoolAssign(c *gin.Context) {
 			continue
 		}
 		var studio, keyEnc, keyHash, models, prefix, group, keyType, status string
+		var uploadedBy int64
 		var quotaNS sql.NullFloat64
 		if err := tx.QueryRow(
-			`SELECT studio, key_encrypted, key_hash, models, name_prefix, group_name, key_type, status, quota_usd
+			`SELECT studio, uploaded_by, key_encrypted, key_hash, models, name_prefix, group_name, key_type, status, quota_usd
 			   FROM rs_key_pool WHERE id=$1 FOR UPDATE`,
 			id,
-		).Scan(&studio, &keyEnc, &keyHash, &models, &prefix, &group, &keyType, &status, &quotaNS); err != nil {
+		).Scan(&studio, &uploadedBy, &keyEnc, &keyHash, &models, &prefix, &group, &keyType, &status, &quotaNS); err != nil {
 			tx.Rollback()
 			results = append(results, uploadResult{PoolID: id, Status: "error", Error: sanitizeErr(err)})
 			continue
@@ -497,7 +621,7 @@ func v2HandleKeyPoolAssign(c *gin.Context) {
 			v := quotaNS.Float64
 			quota = &v
 		}
-		if err := enqueueRemotePendingFromPool(tx, id, body.ProfileID, keyEnc, keyHash, studio, models, group, prefix, quota); err != nil {
+		if err := enqueueRemotePendingFromPool(tx, id, body.ProfileID, uploadedBy, keyEnc, keyHash, studio, models, group, prefix, quota); err != nil {
 			tx.Rollback()
 			results = append(results, uploadResult{PoolID: id, Status: "error", Error: sanitizeErr(err)})
 			continue
@@ -542,13 +666,14 @@ func v2HandleKeyRebind(c *gin.Context) {
 	}
 	defer tx.Rollback()
 	var studio, keyEnc, keyHash, models, prefix, group, status string
+	var uploadedBy int64
 	var oldProfile sql.NullInt64
 	var quotaNS sql.NullFloat64
 	if err := tx.QueryRow(
-		`SELECT studio, key_encrypted, key_hash, models, name_prefix, group_name, status, assigned_profile_id, quota_usd
+		`SELECT studio, uploaded_by, key_encrypted, key_hash, models, name_prefix, group_name, status, assigned_profile_id, quota_usd
 		   FROM rs_key_pool WHERE id=$1 FOR UPDATE`,
 		body.PoolID,
-	).Scan(&studio, &keyEnc, &keyHash, &models, &prefix, &group, &status, &oldProfile, &quotaNS); err != nil {
+	).Scan(&studio, &uploadedBy, &keyEnc, &keyHash, &models, &prefix, &group, &status, &oldProfile, &quotaNS); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": sanitizeErr(err)})
 		return
 	}
@@ -569,7 +694,7 @@ func v2HandleKeyRebind(c *gin.Context) {
 		v := quotaNS.Float64
 		quota = &v
 	}
-	if err := enqueueRemotePendingFromPool(tx, body.PoolID, body.NewProfileID, keyEnc, keyHash, studio, models, group, prefix, quota); err != nil {
+	if err := enqueueRemotePendingFromPool(tx, body.PoolID, body.NewProfileID, uploadedBy, keyEnc, keyHash, studio, models, group, prefix, quota); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": sanitizeErr(err)})
 		return
 	}
