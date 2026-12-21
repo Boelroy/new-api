@@ -132,6 +132,11 @@ func TestRemoteAPIPath(t *testing.T) {
 		{mode: remoteAPIModeSeller, path: "/api/channel/search", unsupported: true},
 		{mode: remoteAPIModeSeller, path: "/api/log/", unsupported: true},
 		{mode: remoteAPIModeSeller, path: "/api/log/stat", unsupported: true},
+		{mode: remoteAPIModeVendor, path: "/api/channel/", want: "/api/vendor/channel/"},
+		{mode: remoteAPIModeVendor, path: "/api/channel/42", want: "/api/vendor/channel/42"},
+		{mode: remoteAPIModeVendor, path: "/api/channel/test/42", want: "/api/vendor/channel/test/42"},
+		{mode: remoteAPIModeVendor, path: "/api/channel/search", unsupported: true},
+		{mode: remoteAPIModeVendor, path: "/api/log/stat", want: "/api/log/stat"},
 	}
 	for _, tc := range cases {
 		got, err := remoteAPIPath(tc.mode, tc.path)

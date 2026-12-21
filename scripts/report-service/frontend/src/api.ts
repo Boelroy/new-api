@@ -1167,6 +1167,8 @@ export type Supplier2Metrics = {
   fx_rate?: number
 }
 
+export type RemoteAPIMode = 'admin' | 'seller' | 'vendor'
+
 export type RemoteProfile = {
   id: number
   name: string
@@ -1179,8 +1181,10 @@ export type RemoteProfile = {
   has_token?: boolean
   proxy?: string           // outbound proxy for reaching this remote; super_admin only, empty = direct
   // 'seller' = seller-scoped token (/api/seller/channel/* only; no search /
-  // logs, so usage stats and error sync are unavailable). super_admin only.
-  api_mode?: 'admin' | 'seller'
+  // logs, so usage stats and error sync are unavailable). 'vendor' =
+  // vendor-scoped token (/api/vendor/channel/*, no search; logs still work).
+  // super_admin only.
+  api_mode?: RemoteAPIMode
   default_models: string   // preloaded into the batch-upload models field (anthropic)
   default_group: string    // preloaded into the batch-upload group field (anthropic uploads)
   // Preloaded into the batch-upload group + models fields when the Gemini
@@ -1652,7 +1656,7 @@ export const api = {
     user_id: number
     access_token: string
     proxy?: string
-    api_mode?: 'admin' | 'seller'
+    api_mode?: RemoteAPIMode
     default_models?: string
     default_group?: string
     default_gemini_group?: string
@@ -1679,7 +1683,7 @@ export const api = {
       user_id?: number
       access_token?: string
       proxy?: string
-      api_mode?: 'admin' | 'seller'
+      api_mode?: RemoteAPIMode
       default_models?: string
       default_group?: string
       default_gemini_group?: string

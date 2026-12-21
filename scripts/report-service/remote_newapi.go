@@ -101,7 +101,7 @@ type remoteProfile struct {
 	UserID              int64  `json:"user_id"`
 	HasToken            bool   `json:"has_token"`       // token never returned; UI shows only whether set
 	Proxy               string `json:"proxy,omitempty"` // outbound proxy for reaching this remote; super-admin only
-	APIMode             string `json:"api_mode"`        // remoteAPIModeAdmin | remoteAPIModeSeller
+	APIMode             string `json:"api_mode"`        // remoteAPIModeAdmin | remoteAPIModeSeller | remoteAPIModeVendor
 	DefaultModels       string `json:"default_models"`
 	DefaultGroup        string `json:"default_group"`
 	DefaultGeminiGroup  string `json:"default_gemini_group"`
@@ -1110,15 +1110,19 @@ func normalizeProxy(raw string) (string, error) {
 
 // Remote management API flavours. Admin is stock new-api; seller is a
 // seller-scoped token on a forked remote that only exposes its own channels
-// under /api/seller/channel/ — no search, no logs.
+// under /api/seller/channel/ — no search, no logs. Vendor is a vendor-scoped
+// token on another fork (e.g. aasl-03): its channels live under
+// /api/vendor/channel/, there is no channel search, and /api/log/* answers
+// as usual.
 const (
 	remoteAPIModeAdmin  = "admin"
 	remoteAPIModeSeller = "seller"
+	remoteAPIModeVendor = "vendor"
 )
 
 // errRemoteSellerUnsupported is returned (without a network call) for remote
-// endpoints a seller-mode profile has no equivalent of.
-var errRemoteSellerUnsupported = errors.New("not supported by a seller-mode profile")
+// endpoints a seller- or vendor-mode profile has no equivalent of.
+var errRemoteSellerUnsupported = errors.New("not supported by a seller/vendor-mode profile")
 
 var errRemoteLookupNoMatch = errors.New("reverse-lookup returned no match")
 
@@ -1134,10 +1138,10 @@ func normalizeAPIMode(raw string) (string, error) {
 	switch m := strings.TrimSpace(raw); m {
 	case "", remoteAPIModeAdmin:
 		return remoteAPIModeAdmin, nil
-	case remoteAPIModeSeller:
+	case remoteAPIModeSeller, remoteAPIModeVendor:
 		return m, nil
 	default:
-		return "", errors.New("api_mode must be admin or seller")
+		return "", errors.New("api_mode must be admin, seller or vendor")
 	}
 }
 
@@ -1220,16 +1224,21 @@ func remoteSchedLaneForHost(host string) (remoteSchedLane, error) {
 
 // remoteAPIPath maps a stock admin path onto the profile's API mode. Seller
 // mode moves /api/channel/* under /api/seller/channel/ and rejects what the
-// seller API lacks (channel search, every /api/log endpoint).
+// seller API lacks (channel search, every /api/log endpoint). Vendor mode
+// moves /api/channel/* under /api/vendor/channel/, rejects channel search
+// and passes every other path through.
 func remoteAPIPath(apiMode, path string) (string, error) {
-	if apiMode != remoteAPIModeSeller {
+	if apiMode != remoteAPIModeSeller && apiMode != remoteAPIModeVendor {
 		return path, nil
 	}
 	if path == "/api/channel/search" {
 		return "", errRemoteSellerUnsupported
 	}
 	if rest, ok := strings.CutPrefix(path, "/api/channel/"); ok {
-		return "/api/seller/channel/" + rest, nil
+		return "/api/" + apiMode + "/channel/" + rest, nil
+	}
+	if apiMode == remoteAPIModeVendor {
+		return path, nil
 	}
 	return "", errRemoteSellerUnsupported
 }
@@ -4818,8 +4827,8 @@ func lookupRemoteChannelBySha(ctx context.Context, host, token string, userID in
 	}
 	data, err := remoteDoJSON(ctx, http.MethodGet, host, "/api/channel/search", token, userID, q, nil)
 	if errors.Is(err, errRemoteSellerUnsupported) {
-		// Seller API has no search; a seller only sees its own channels, so
-		// walking the full list is cheap.
+		// Seller/vendor APIs have no search; such a token only sees its own
+		// channels, so walking the full list is cheap.
 		channels, _, err := iterateRemoteChannels(ctx, host, token, userID, 100, nil, remoteRateLimitBackoff)
 		if err != nil {
 			return 0, fmt.Errorf("list failed: %w", err)

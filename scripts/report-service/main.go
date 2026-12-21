@@ -4780,7 +4780,8 @@ func main() {
 		`ALTER TABLE remote_newapi_profile ADD COLUMN IF NOT EXISTS proxy TEXT NOT NULL DEFAULT ''`,
 		// Which management API the profile's token speaks: 'admin' (the
 		// stock /api/channel/* + /api/log/*) or 'seller' (a seller-scoped
-		// token on a forked remote, /api/seller/channel/* only). Resolved
+		// token on a forked remote, /api/seller/channel/* only) or 'vendor'
+		// (a vendor-scoped token, /api/vendor/channel/*, no search). Resolved
 		// by host inside remoteDoRaw, same as proxy.
 		`ALTER TABLE remote_newapi_profile ADD COLUMN IF NOT EXISTS api_mode TEXT NOT NULL DEFAULT 'admin'`,
 		// Scheduling lane (remoteSchedLaneForHost): a separate proxy and
