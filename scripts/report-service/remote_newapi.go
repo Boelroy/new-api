@@ -1870,7 +1870,12 @@ func upsertRemoteCurrent(profileID int64, channels []remoteChannel, reconcile bo
 		       type         = EXCLUDED.type,
 		       status       = EXCLUDED.status,
 		       "group"      = EXCLUDED."group",
-		       tag          = EXCLUDED.tag,
+		       -- Seller/vendor tokens cannot set a remote tag, so an empty
+		       -- remote tag keeps the studio tag assigned locally.
+		       tag          = CASE WHEN COALESCE(EXCLUDED.tag, '') = '' AND (
+		                         SELECT api_mode FROM remote_newapi_profile WHERE id = EXCLUDED.profile_id
+		                       ) IN ('seller', 'vendor')
+		                       THEN remote_channel_current.tag ELSE EXCLUDED.tag END,
 		       priority     = EXCLUDED.priority,
 		       weight       = EXCLUDED.weight,
 		       models       = EXCLUDED.models,
