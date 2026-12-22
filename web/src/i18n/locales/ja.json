@@ -6742,6 +6742,8 @@
     "Unset price models": "価格が未設定のモデル",
     "Unsupported account password hashing configuration.": "アカウントのパスワードハッシュ設定がサポートされていません。",
     "Unsupported add mode": "サポートされていない追加モードです",
+    "Added {{created}} channels, skipped {{skipped}} duplicate keys": "{{created}} 個のチャネルを追加し、重複するキー {{skipped}} 個をスキップしました",
+    "All keys already exist": "すべてのキーはすでに存在します",
     "Unsupported operation": "サポートされていない操作です",
     "Unsupported payment channel": "サポートされていない支払いチャネルです",
     "Unsupported payment method": "サポートされていない支払い方法です",

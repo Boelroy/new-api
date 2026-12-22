@@ -6742,6 +6742,8 @@
     "Unset price models": "Mô hình chưa thiết lập giá",
     "Unsupported account password hashing configuration.": "Cấu hình băm mật khẩu tài khoản không được hỗ trợ.",
     "Unsupported add mode": "Chế độ thêm không được hỗ trợ",
+    "Added {{created}} channels, skipped {{skipped}} duplicate keys": "Đã thêm {{created}} kênh, bỏ qua {{skipped}} khóa trùng lặp",
+    "All keys already exist": "Tất cả các khóa đã tồn tại",
     "Unsupported operation": "Thao tác không được hỗ trợ",
     "Unsupported payment channel": "Kênh thanh toán không được hỗ trợ",
     "Unsupported payment method": "Phương thức thanh toán không được hỗ trợ",

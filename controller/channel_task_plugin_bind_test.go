@@ -71,7 +71,7 @@ export function parseTaskResult() { return {}; }
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(key) })
 
 	taskPluginBody := `{"mode":"single","channel":{"type":61,"name":"plugin-channel","key":"sk","models":"doc","group":"default","base_url":"https://example.com","setting":"{\"task_plugin_key\":\"channel-bind\"}"}}`
-	openaiBody := `{"mode":"single","channel":{"type":1,"name":"openai-channel","key":"sk","models":"gpt","group":"default"}}`
+	openaiBody := `{"mode":"single","channel":{"type":1,"name":"openai-channel","key":"sk-openai","models":"gpt","group":"default"}}`
 
 	adminDenied := postAddChannel(t, 2, common.RoleAdminUser, taskPluginBody)
 	assert.Contains(t, adminDenied.Body.String(), "task plugin channels require the task_plugin.bind permission")
@@ -193,7 +193,7 @@ export function parseTaskResult() { return {}; }
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(key) })
 
 	bound := `{"mode":"single","channel":{"type":60,"name":"gateway","key":"sk","models":"gateway-doc","group":"default","base_url":"https://gateway.example","setting":"{\"task_extend_plugin_keys\":[\"gateway-bind\"]}"}}`
-	unbound := `{"mode":"single","channel":{"type":60,"name":"plain-gateway","key":"sk","models":"gpt","group":"default","base_url":"https://gateway.example"}}`
+	unbound := `{"mode":"single","channel":{"type":60,"name":"plain-gateway","key":"sk-plain","models":"gpt","group":"default","base_url":"https://gateway.example"}}`
 	adminDenied := postAddChannel(t, 2, common.RoleAdminUser, bound)
 	assert.Contains(t, adminDenied.Body.String(), "task plugin channels require the task_plugin.bind permission")
 	rootAllowed := postAddChannel(t, 1, common.RoleRootUser, bound)
@@ -303,4 +303,39 @@ func TestUpdateChannelDoesNotDefaultAllowServiceTier(t *testing.T) {
 	got := map[string]any{}
 	require.NoError(t, common.UnmarshalJsonStr(saved.OtherSettings, &got))
 	assert.Equal(t, map[string]any{"proxy": "socks5://127.0.0.1:1080"}, got)
+}
+
+func TestAddChannelSkipsDuplicateKeys(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	channelKeys := func() []string {
+		var keys []string
+		require.NoError(t, model.DB.Model(&model.Channel{}).Order("id").Pluck("key", &keys).Error)
+		return keys
+	}
+	body := func(mode, key string) string {
+		return fmt.Sprintf(`{"mode":%q,"channel":{"type":1,"name":"dup","key":%q,"models":"gpt","group":"default"}}`, mode, key)
+	}
+
+	first := postAddChannel(t, 1, common.RoleRootUser, body("single", "sk-existing"))
+	assert.Contains(t, first.Body.String(), `"success":true`)
+
+	batch := postAddChannel(t, 1, common.RoleRootUser, body("batch", "sk-a\r\nsk-b\nsk-a\n\nsk-existing\n sk-b "))
+	assert.Contains(t, batch.Body.String(), `"success":true`)
+	assert.Contains(t, batch.Body.String(), `"message_key":"Added {{created}} channels, skipped {{skipped}} duplicate keys"`)
+	assert.Contains(t, batch.Body.String(), `"created":2,"skipped_duplicate":2,"skipped_existing":1`)
+	assert.Equal(t, []string{"sk-existing", "sk-a", "sk-b"}, channelKeys())
+
+	allExisting := postAddChannel(t, 1, common.RoleRootUser, body("batch", "sk-a\nsk-b"))
+	assert.Contains(t, allExisting.Body.String(), `"success":false`)
+	assert.Contains(t, allExisting.Body.String(), "All keys already exist")
+
+	single := postAddChannel(t, 1, common.RoleRootUser, body("single", "sk-existing"))
+	assert.Contains(t, single.Body.String(), `"success":false`)
+	assert.Equal(t, []string{"sk-existing", "sk-a", "sk-b"}, channelKeys())
+
+	// The same key as another channel type is a separate channel.
+	otherType := postAddChannel(t, 1, common.RoleRootUser,
+		`{"mode":"single","channel":{"type":14,"name":"dup","key":"sk-existing","models":"claude","group":"default"}}`)
+	assert.Contains(t, otherType.Body.String(), `"success":true`)
+	assert.Equal(t, []string{"sk-existing", "sk-a", "sk-b", "sk-existing"}, channelKeys())
 }

@@ -6742,6 +6742,8 @@
     "Unset price models": "Модели с неустановленной ценой",
     "Unsupported account password hashing configuration.": "Неподдерживаемая конфигурация хеширования паролей.",
     "Unsupported add mode": "Неподдерживаемый режим добавления",
+    "Added {{created}} channels, skipped {{skipped}} duplicate keys": "Добавлено каналов: {{created}}, пропущено повторяющихся ключей: {{skipped}}",
+    "All keys already exist": "Все ключи уже существуют",
     "Unsupported operation": "Неподдерживаемая операция",
     "Unsupported payment channel": "Неподдерживаемый платежный канал",
     "Unsupported payment method": "Неподдерживаемый способ оплаты",

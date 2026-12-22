@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
@@ -794,6 +795,7 @@ func AddChannel(c *gin.Context) {
 				key = strings.TrimSpace(key)
 				cleanKeys = append(cleanKeys, key)
 			}
+			cleanKeys = lo.Uniq(cleanKeys)
 			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(cleanKeys)
 			addChannelRequest.Channel.Key = strings.Join(cleanKeys, "\n")
 		}
@@ -814,6 +816,43 @@ func AddChannel(c *gin.Context) {
 	default:
 		common.ApiErrorT(c, "Unsupported add mode")
 		return
+	}
+
+	// A key already on a channel of this type, or repeated in the request, is
+	// not added again.
+	skippedDuplicate, skippedExisting := 0, 0
+	if addChannelRequest.Mode != "multi_to_single" {
+		unique := make([]string, 0, len(keys))
+		seen := make(map[string]struct{}, len(keys))
+		for _, key := range keys {
+			key = strings.TrimSpace(key)
+			if key == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				skippedDuplicate++
+				continue
+			}
+			seen[key] = struct{}{}
+			unique = append(unique, key)
+		}
+		existing, err := model.ExistingChannelKeys(addChannelRequest.Channel.Type, unique)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		keys = make([]string, 0, len(unique))
+		for _, key := range unique {
+			if _, ok := existing[key]; ok {
+				skippedExisting++
+				continue
+			}
+			keys = append(keys, key)
+		}
+		if len(keys) == 0 && skippedDuplicate+skippedExisting > 0 {
+			common.ApiErrorT(c, "All keys already exist")
+			return
+		}
 	}
 
 	channels := make([]model.Channel, 0, len(keys))
@@ -845,12 +884,22 @@ func AddChannel(c *gin.Context) {
 	if baseURLFromPluginDefault {
 		createAudit["base_url_source"] = "plugin_default"
 	}
+	skipped := skippedDuplicate + skippedExisting
+	if skipped > 0 {
+		createAudit["skipped_duplicate"] = skippedDuplicate
+		createAudit["skipped_existing"] = skippedExisting
+	}
 	recordManageAudit(c, "channel.create", createAudit)
+	if skipped > 0 {
+		common.ApiSuccessT(c, "Added {{created}} channels, skipped {{skipped}} duplicate keys",
+			gin.H{"created": len(channels), "skipped_duplicate": skippedDuplicate, "skipped_existing": skippedExisting},
+			map[string]any{"created": len(channels), "skipped": skipped})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 	})
-	return
 }
 
 func DeleteChannel(c *gin.Context) {

@@ -6742,6 +6742,8 @@
     "Unset price models": "Unset price models",
     "Unsupported account password hashing configuration.": "Unsupported account password hashing configuration.",
     "Unsupported add mode": "Unsupported add mode",
+    "Added {{created}} channels, skipped {{skipped}} duplicate keys": "Added {{created}} channels, skipped {{skipped}} duplicate keys",
+    "All keys already exist": "All keys already exist",
     "Unsupported operation": "Unsupported operation",
     "Unsupported payment channel": "Unsupported payment channel",
     "Unsupported payment method": "Unsupported payment method",

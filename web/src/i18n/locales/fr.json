@@ -6742,6 +6742,8 @@
     "Unset price models": "Modèles sans prix",
     "Unsupported account password hashing configuration.": "La configuration du hachage des mots de passe n’est pas prise en charge.",
     "Unsupported add mode": "Mode d'ajout non pris en charge",
+    "Added {{created}} channels, skipped {{skipped}} duplicate keys": "{{created}} canaux ajoutés, {{skipped}} clés en double ignorées",
+    "All keys already exist": "Toutes les clés existent déjà",
     "Unsupported operation": "Opération non prise en charge",
     "Unsupported payment channel": "Canal de paiement non pris en charge",
     "Unsupported payment method": "Mode de paiement non pris en charge",

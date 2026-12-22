@@ -6742,6 +6742,8 @@
     "Unset price models": "未設定價格模型",
     "Unsupported account password hashing configuration.": "帳戶密碼雜湊設定不受支援。",
     "Unsupported add mode": "不支援的新增模式",
+    "Added {{created}} channels, skipped {{skipped}} duplicate keys": "已新增 {{created}} 個渠道，略過 {{skipped}} 個重複的金鑰",
+    "All keys already exist": "所有金鑰都已存在",
     "Unsupported operation": "不支援的操作",
     "Unsupported payment channel": "不支援的支付管道",
     "Unsupported payment method": "不支援的支付方式",

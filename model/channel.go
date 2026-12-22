@@ -483,6 +483,28 @@ func BatchInsertChannels(channels []Channel) error {
 	return tx.Commit().Error
 }
 
+// ExistingChannelKeys returns which of keys are already the key of a channel
+// of the type. The same key on another type (an OpenAI key also added as an
+// Anthropic channel) is a different channel.
+func ExistingChannelKeys(channelType int, keys []string) (map[string]struct{}, error) {
+	existing := make(map[string]struct{})
+	for _, chunk := range lo.Chunk(keys, 500) {
+		values := make([]any, len(chunk))
+		for i, key := range chunk {
+			values[i] = key
+		}
+		var found []string
+		// clause.Column quotes the reserved "key" column for each database.
+		if err := DB.Model(&Channel{}).Where("type = ?", channelType).Where(clause.IN{Column: clause.Column{Name: "key"}, Values: values}).Pluck("key", &found).Error; err != nil {
+			return nil, err
+		}
+		for _, key := range found {
+			existing[key] = struct{}{}
+		}
+	}
+	return existing, nil
+}
+
 func BatchDeleteChannels(ids []int) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
