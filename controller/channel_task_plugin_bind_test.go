@@ -319,10 +319,10 @@ func TestAddChannelSkipsDuplicateKeys(t *testing.T) {
 	first := postAddChannel(t, 1, common.RoleRootUser, body("single", "sk-existing"))
 	assert.Contains(t, first.Body.String(), `"success":true`)
 
-	batch := postAddChannel(t, 1, common.RoleRootUser, body("batch", "sk-a\r\nsk-b\nsk-a\n\nsk-existing\n sk-b "))
+	batch := postAddChannel(t, 1, common.RoleRootUser, body("batch", "sk-existing\nsk-a\r\nsk-a\n\nsk-b\n sk-b "))
 	assert.Contains(t, batch.Body.String(), `"success":true`)
 	assert.Contains(t, batch.Body.String(), `"message_key":"Added {{created}} channels, skipped {{skipped}} duplicate keys"`)
-	assert.Contains(t, batch.Body.String(), `"created":2,"skipped_duplicate":2,"skipped_existing":1`)
+	assert.Contains(t, batch.Body.String(), `"created":2,"ids":[2,3],"results":[{"channel_id":2,"input_index":1},{"channel_id":3,"input_index":4}],"skipped_duplicate":2,"skipped_existing":1`)
 	assert.Equal(t, []string{"sk-existing", "sk-a", "sk-b"}, channelKeys())
 
 	allExisting := postAddChannel(t, 1, common.RoleRootUser, body("batch", "sk-a\nsk-b"))

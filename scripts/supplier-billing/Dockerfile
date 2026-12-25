@@ -9,7 +9,7 @@ COPY web/src/i18n/languages.ts /src/web/src/i18n/languages.ts
 COPY web/src/lib/number-format.ts /src/web/src/lib/number-format.ts
 RUN bun run build:billing
 
-FROM golang:1.26.10-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS backend
+FROM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS backend
 ENV GO111MODULE=on CGO_ENABLED=0 GOWORK=off
 ARG TARGETOS
 ARG TARGETARCH
@@ -18,6 +18,7 @@ WORKDIR /build
 COPY go.mod go.sum ./
 COPY relaykit/go.mod ./relaykit/go.mod
 COPY tokenkit/go.mod ./tokenkit/go.mod
+COPY pluginkit/go.mod ./pluginkit/go.mod
 RUN go mod download
 COPY . .
 RUN go build -trimpath -ldflags "-s -w" -o /out/supplier-billing ./cmd/supplier-billing

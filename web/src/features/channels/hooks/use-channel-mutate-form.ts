@@ -26,10 +26,7 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
-import {
-  createServerError,
-  getServerMessage,
-} from '@/lib/server-error-message'
+import { createServerError, getServerMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { createChannel, updateChannel } from '../api'
@@ -70,7 +67,9 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
   )
 
   return useMutation({
-    mutationFn: async (data: ChannelFormValues): Promise<string> => {
+    mutationFn: async (
+      data: ChannelFormValues
+    ): Promise<{ message: string; channelId?: number }> => {
       if (props.isEditing && props.currentRow) {
         const payload = transformFormDataToUpdatePayload(
           data,
@@ -104,7 +103,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
         if (!response.success) {
           throw createServerError(response, t(ERROR_MESSAGES.UPDATE_FAILED))
         }
-        return t(SUCCESS_MESSAGES.UPDATED)
+        return { message: t(SUCCESS_MESSAGES.UPDATED) }
       }
 
       const payload = transformFormDataToCreatePayload(data)
@@ -112,11 +111,15 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
       if (!response.success) {
         throw createServerError(response, t(ERROR_MESSAGES.CREATE_FAILED))
       }
-      // Set when duplicate keys were skipped; already translated.
-      return getServerMessage(response) || t(SUCCESS_MESSAGES.CREATED)
+      return {
+        // Set when duplicate keys were skipped; already translated.
+        message: getServerMessage(response) || t(SUCCESS_MESSAGES.CREATED),
+        // A login plugin opens its login dialog on the new channel.
+        channelId: response.data?.ids?.[0],
+      }
     },
-    onSuccess: (message) => {
-      toast.success(message)
+    onSuccess: (result) => {
+      toast.success(result.message)
       props.onSuccess()
     },
     onError: (error: unknown) => {
